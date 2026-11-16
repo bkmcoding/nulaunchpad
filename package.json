@@ -5,7 +5,7 @@
     "type": "module",
     "description": "Standalone home-lab launchpad extension for Pterodactyl 2.0.",
     "engines": {
-        "node": ">=20"
+        "node": ">=24"
     },
     "author": "Michael Hannan <116211644+bkmcoding@users.noreply.github.com>",
     "license": "MIT",

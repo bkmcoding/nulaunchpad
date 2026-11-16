@@ -124,7 +124,7 @@ Client routes use the Panel's client API middleware. Admin routes use its admin 
 ## Build and test
 
 The frontend is an SDK-native extension with a Tailwind prefix `nlp`. It is its
-own npm project with its own lockfile.
+own npm project with its own lockfile. Build and test with Node.js 24 or newer.
 
 ```bash
 npm ci

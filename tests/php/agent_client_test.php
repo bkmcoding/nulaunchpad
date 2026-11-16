@@ -1,0 +1,274 @@
+<?php
+
+declare(strict_types=1);
+
+require __DIR__.'/../../src/Services/Agent/AgentException.php';
+require __DIR__.'/../../src/Services/Agent/AgentResponse.php';
+require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
+require __DIR__.'/../../src/Services/Agent/HostAgentSigner.php';
+require __DIR__.'/../../src/Services/Agent/HostAgentConfig.php';
+require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
+require __DIR__.'/../../src/Services/Agent/HostAgentClient.php';
+require __DIR__.'/../../src/Services/Agent/AgentDiscoveryService.php';
+
+use NuLaunchpad\Services\Agent\AgentDiscoveryService;
+use NuLaunchpad\Services\Agent\AgentException;
+use NuLaunchpad\Services\Agent\AgentResponse;
+use NuLaunchpad\Services\Agent\AgentTransport;
+use NuLaunchpad\Services\Agent\HostAgentClient;
+use NuLaunchpad\Services\Agent\HostAgentConfig;
+use NuLaunchpad\Services\Agent\HostAgentSigner;
+
+final class FakeTransport implements AgentTransport
+{
+    /** @var list<array{method: string, url: string, headers: array<string, string>, body: string}> */
+    public array $requests = [];
+
+    /** @var list<AgentResponse> */
+    public array $responses = [];
+
+    public function send(
+        string $method,
+        string $url,
+        array $headers,
+        string $body,
+        int $timeoutMs,
+        int $maxBytes,
+    ): AgentResponse {
+        $this->requests[] = compact('method', 'url', 'headers', 'body');
+
+        return array_shift($this->responses) ?? new AgentResponse(500, [], '');
+    }
+}
+
+$fixture = json_decode(
+    file_get_contents(__DIR__.'/../fixtures/agent-hmac-vectors.json'),
+    true,
+    512,
+    JSON_THROW_ON_ERROR
+);
+$secret = base64_decode(strtr($fixture['test_key']['secret_base64url'], '-_', '+/').'=', true);
+$config = new HostAgentConfig(
+    true,
+    'https://agent.test',
+    'nlp-test-1',
+    $fixture['test_key']['secret_base64url'],
+    '',
+    null,
+    1000,
+    65536,
+);
+
+$failures = [];
+$assert = static function (bool $condition, string $message) use (&$failures): void {
+    if (! $condition) {
+        $failures[] = $message;
+    }
+};
+
+$transport = new FakeTransport();
+$transport->responses[] = new AgentResponse(200, [
+    'content-type' => ['application/json'],
+    'x-nlp-request-id' => ['wrong-id'],
+], json_encode([
+    'api_version' => '1.1',
+    'signing_revision' => 2,
+], JSON_THROW_ON_ERROR));
+
+$client = new HostAgentClient($config, $transport);
+try {
+    $client->host();
+    $failures[] = 'missing request-id echo was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'invalid_response', 'missing echo did not map to invalid_response');
+}
+
+$request = $transport->requests[0];
+$path = parse_url($request['url'], PHP_URL_PATH);
+$timestamp = $request['headers']['X-NLP-Timestamp'];
+$expected = HostAgentSigner::sign(
+    $request['method'],
+    $path,
+    'nlp-test-1',
+    $timestamp,
+    $request['headers']['X-NLP-Nonce'],
+    $request['headers']['X-NLP-Request-Id'],
+    '',
+    '',
+    $secret,
+);
+$assert($request['headers']['X-NLP-Signature'] === $expected, 'client signature does not match the request');
+$assert(preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $request['headers']['X-NLP-Request-Id']) === 1, 'request ID is not UUIDv4');
+$assert(! isset($request['headers']['Idempotency-Key']), 'GET included an idempotency header');
+
+$pinConfig = new HostAgentConfig(
+    false,
+    '',
+    '',
+    '',
+    '',
+    '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+    5000,
+    65536,
+);
+$assert(
+    $pinConfig->curlPin() === 'sha256//n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
+    'SPKI pin conversion does not match the documented cURL vector'
+);
+
+$discoveryTransport = new class([
+    json_encode([
+        'api_version' => '1.1',
+        'signing_revision' => 2,
+        'agent_version' => '0.1.0',
+        'hostname' => 'mac-mini',
+        'started_at' => '2026-11-15T00:00:00Z',
+        'capabilities' => ['health.http'],
+    ], JSON_THROW_ON_ERROR),
+    json_encode([
+        'services' => [[
+            'id' => 'llm',
+            'name' => 'Local LLM',
+            'kind' => 'launchd',
+            'actions' => ['health', 'start'],
+            'state' => 'unknown',
+            'last_health' => null,
+        ]],
+    ], JSON_THROW_ON_ERROR),
+]) implements AgentTransport {
+    /** @var list<string> */
+    private array $bodies;
+    private int $index = 0;
+
+    public function __construct(array $bodies)
+    {
+        $this->bodies = $bodies;
+    }
+
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        $payload = $this->bodies[$this->index++] ?? '{}';
+
+        return new AgentResponse(200, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], $payload);
+    }
+};
+
+$discovery = (new AgentDiscoveryService())->discover(new HostAgentClient($config, $discoveryTransport));
+$assert($discovery['services'][0]['actions'] === ['health', 'start'], 'discovery did not retain control actions');
+$assert($discovery['services'][0]['id'] === 'llm', 'discovery did not return the LLM service');
+
+$controlTransport = new class implements AgentTransport {
+    /** @var list<array{headers: array<string, string>, body: string, url: string}> */
+    public array $requests = [];
+
+    /** @var list<AgentResponse> */
+    public array $responses = [];
+    private int $index = 0;
+
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        $this->requests[] = compact('headers', 'body', 'url');
+        $response = $this->responses[$this->index++] ?? new AgentResponse(500, [], '');
+
+        if ($response->status >= 200 && $response->status < 300) {
+            return new AgentResponse($response->status, [
+                'content-type' => ['application/json'],
+                'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+            ], $response->body);
+        }
+
+        return new AgentResponse($response->status, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], $response->body);
+    }
+};
+
+$operationBody = json_encode([
+    'operation' => [
+        'id' => 'op_0123456789abcdefghijklmnopqrstuv',
+        'service_id' => 'llm',
+        'action' => 'start',
+        'state' => 'queued',
+        'accepted_at' => '2026-11-15T00:00:00Z',
+        'started_at' => null,
+        'finished_at' => null,
+        'error_code' => null,
+        'message' => null,
+    ],
+], JSON_THROW_ON_ERROR);
+$controlTransport->responses = [new AgentResponse(202, [], $operationBody)];
+$controlConfig = new HostAgentConfig(
+    true,
+    'https://agent.test',
+    'nlp-test-1',
+    $fixture['test_key']['secret_base64url'],
+    '',
+    null,
+    5000,
+    65536,
+    true,
+    15000,
+);
+$controlClient = new HostAgentClient($controlConfig, $controlTransport);
+$idempotency = '8f14e45f-ceea-4b3e-9d2a-1c6a7b8d9e0f';
+$requestId = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+$operation = $controlClient->start('llm', $idempotency, $requestId);
+$assert($operation->state === 'queued', 'control operation state was not parsed');
+$assert($controlTransport->requests[0]['headers']['Idempotency-Key'] === $idempotency, 'control header omitted the idempotency key');
+$assert($controlTransport->requests[0]['headers']['X-NLP-Request-Id'] === $requestId, 'control request reused another request ID');
+
+$conflictTransport = new class($operationBody) implements AgentTransport {
+    public function __construct(private readonly string $body)
+    {
+    }
+
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(409, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode([
+            'error' => ['code' => 'operation_in_progress', 'message' => 'busy', 'request_id' => $headers['X-NLP-Request-Id']],
+        ], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($controlConfig, $conflictTransport))->stop('llm', $idempotency, $requestId);
+    $failures[] = 'control conflict was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'operation_in_progress', 'control conflict was not typed');
+    $assert($exception->agentCode === 'operation_in_progress', 'agent error code was not retained');
+    $assert($exception->httpStatus === 409, 'control conflict did not map to 409');
+    $assert($exception->possiblyDispatched === false, 'definitive 409 was marked ambiguous');
+}
+
+$invalidOperationTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(202, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode(['operation' => ['id' => 'not-an-operation']], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($controlConfig, $invalidOperationTransport))->start('llm', $idempotency, $requestId);
+    $failures[] = 'invalid control operation payload was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'invalid_response', 'invalid control payload was not typed');
+    $assert($exception->possiblyDispatched === true, 'invalid 2xx control payload was not marked ambiguous');
+    $assert($exception->httpStatus === 502, 'invalid control payload did not map to 502');
+}
+
+if ($failures !== []) {
+    fwrite(STDERR, "Agent client failures:\n- ".implode("\n- ", $failures)."\n");
+    exit(1);
+}
+
+echo "agent client: OK\n";

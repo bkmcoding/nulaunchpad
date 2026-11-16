@@ -1,0 +1,87 @@
+{
+  "test_key": {
+    "key_id": "nlp-test-1",
+    "secret_base64url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  },
+  "wrong_secret_base64url": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "vectors": [
+    {
+      "id": "V1",
+      "method": "GET",
+      "path": "/v1/host",
+      "key_id": "nlp-test-1",
+      "timestamp": "1763139200",
+      "nonce": "4pXr9c2K8mQz7sV1nB6tLw",
+      "request_id": "550e8400-e29b-41d4-a716-446655440000",
+      "idempotency_header_present": false,
+      "idempotency_key": "",
+      "canonical": "GET\n/v1/host\nnlp-test-1\n1763139200\n4pXr9c2K8mQz7sV1nB6tLw\n550e8400-e29b-41d4-a716-446655440000\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "xGqZXU3fZYua-8GLYBgCehnRdzSOkWj5FYTIwOPm6eg"
+    },
+    {
+      "id": "V2",
+      "method": "POST",
+      "path": "/v1/services/home-assistant/health",
+      "key_id": "nlp-test-1",
+      "timestamp": "1763139265",
+      "nonce": "J9mK2pQ7sV4xN8cR1tY6uA",
+      "request_id": "6ba7b810-9dad-41d1-80b4-00c04fd430c8",
+      "idempotency_header_present": true,
+      "idempotency_key": "",
+      "canonical": "POST\n/v1/services/home-assistant/health\nnlp-test-1\n1763139265\nJ9mK2pQ7sV4xN8cR1tY6uA\n6ba7b810-9dad-41d1-80b4-00c04fd430c8\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "KOrqqWfnfqe7RzB5HS12nGKWauOSjkRsCo4E3rWGAMo"
+    },
+    {
+      "id": "V3",
+      "method": "POST",
+      "path": "/v1/services/home-assistant/start",
+      "key_id": "nlp-test-1",
+      "timestamp": "1763139320",
+      "nonce": "Q2wE5rT8yU1iO4pA7sD0fG",
+      "request_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "idempotency_header_present": true,
+      "idempotency_key": "8f14e45f-ceea-4b3e-9d2a-1c6a7b8d9e0f",
+      "canonical": "POST\n/v1/services/home-assistant/start\nnlp-test-1\n1763139320\nQ2wE5rT8yU1iO4pA7sD0fG\n7c9e6679-7425-40de-944b-e07fc1f90ae7\n8f14e45f-ceea-4b3e-9d2a-1c6a7b8d9e0f\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "1SzBBHitBkiLaIz0cIjyvPrd_N0C-ErXS9ZELjiQOfk"
+    },
+    {
+      "id": "V4",
+      "method": "POST",
+      "path": "/v1/services/home-assistant/stop",
+      "key_id": "nlp-test-1",
+      "timestamp": "1763139400",
+      "nonce": "5tQ2wR8mK4pL9sV3xZ7bCg",
+      "request_id": "9b2f6c1e-3a4d-4e5f-8a7b-1c2d3e4f5a6b",
+      "idempotency_header_present": true,
+      "idempotency_key": "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f",
+      "canonical": "POST\n/v1/services/home-assistant/stop\nnlp-test-1\n1763139400\n5tQ2wR8mK4pL9sV3xZ7bCg\n9b2f6c1e-3a4d-4e5f-8a7b-1c2d3e4f5a6b\n0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "E3oi_xyjOvcVWsdum3O2wDkVakHEiQvp-WLws3w9QHI"
+    }
+  ],
+  "negative_vectors": [
+    {
+      "id": "N1",
+      "request_canonical": "GET\n/v1/host\nnlp-test-1\n1763139200\n4pXr9c2K8mQz7sV1nB6tLw\n550e8400-e29b-41d4-a716-446655440000\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signed_canonical": "GET\n/v1/host\nnlp-test-2\n1763139200\n4pXr9c2K8mQz7sV1nB6tLw\n550e8400-e29b-41d4-a716-446655440000\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signed_with": "test_key",
+      "signature": "CLfEIMXGYY95LBHIIBK3KBr7sj61u8ueoqkjsx3BFNU",
+      "reason": "signed key ID does not match the header"
+    },
+    {
+      "id": "N2",
+      "request_canonical": "GET\n/v1/host\nnlp-test-1\n1763139200\n4pXr9c2K8mQz7sV1nB6tLw\n550e8400-e29b-41d4-a716-446655440000\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signed_canonical": "GET\n/v1/host\nnlp-test-1\n1763139200\n4pXr9c2K8mQz7sV1nB6tLw\n550e8400-e29b-41d4-a716-446655440000\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signed_with": "wrong_secret",
+      "signature": "vzJTdmNwDyBxWzIz_q99ye4wOlztT6bIv5gXaoby-qI",
+      "reason": "signature does not verify with the configured secret"
+    },
+    {
+      "id": "N3",
+      "request_canonical": "GET\n/v1/host\nnlp-test-1\n1763139200\n4pXr9c2K8mQz7sV1nB6tLw\n550e8400-e29b-41d4-a716-446655440000\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signed_canonical": "GET\n/v1/host\nnlp-test-1\n1763139200\n4pXr9c2K8mQz7sV1nB6tLw\n550e8400-e29b-41d4-a716-446655440000\n\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+      "signed_with": "test_key",
+      "signature": "lVxtKQ0XdfCIXdBRjrRn_2SHHDckDhtNDJJi_Bm411I",
+      "reason": "canonical strings are not trimmed or normalized"
+    }
+  ]
+}

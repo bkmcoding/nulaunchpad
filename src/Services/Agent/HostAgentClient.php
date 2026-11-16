@@ -1,0 +1,263 @@
+<?php
+
+namespace NuLaunchpad\Services\Agent;
+
+use JsonException;
+
+final class HostAgentClient
+{
+    private const UUID_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/';
+    private const SERVICE_PATTERN = '/^[a-z0-9][a-z0-9-]{0,63}$/';
+    private const OPERATION_PATTERN = '/^op_[A-Za-z0-9_-]{20,64}$/';
+
+    public function __construct(
+        private readonly HostAgentConfig $config,
+        private readonly AgentTransport $transport,
+    ) {
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function host(): array
+    {
+        return $this->get('/v1/host');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function services(): array
+    {
+        return $this->get('/v1/services');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function health(string $serviceId): array
+    {
+        $this->assertServiceId($serviceId);
+
+        return $this->post('/v1/services/' . $serviceId . '/health');
+    }
+
+    public function start(string $serviceId, string $idempotencyKey, string $requestId): AgentOperation
+    {
+        return $this->control($serviceId, 'start', $idempotencyKey, $requestId);
+    }
+
+    public function stop(string $serviceId, string $idempotencyKey, string $requestId): AgentOperation
+    {
+        return $this->control($serviceId, 'stop', $idempotencyKey, $requestId);
+    }
+
+    public function operation(string $operationId, string $requestId): AgentOperation
+    {
+        if (! preg_match(self::OPERATION_PATTERN, $operationId)) {
+            throw new AgentException('invalid_operation_id', 'The host agent operation ID is invalid.', 422);
+        }
+        if (! preg_match(self::UUID_PATTERN, $requestId)) {
+            throw new AgentException('invalid_request_id', 'The host agent request ID is invalid.', 422);
+        }
+
+        $response = $this->request('GET', '/v1/operations/' . $operationId, '', $requestId, false);
+
+        return AgentOperation::fromPayload($response['operation'] ?? []);
+    }
+
+    private function control(string $serviceId, string $action, string $idempotencyKey, string $requestId): AgentOperation
+    {
+        $this->assertServiceId($serviceId);
+        if (! preg_match(self::UUID_PATTERN, $idempotencyKey)) {
+            throw new AgentException('invalid_idempotency_key', 'The host agent idempotency key must be UUIDv4.', 422);
+        }
+        if (! preg_match(self::UUID_PATTERN, $requestId)) {
+            throw new AgentException('invalid_request_id', 'The host agent request ID must be UUIDv4.', 422);
+        }
+
+        $response = $this->request(
+            'POST',
+            '/v1/services/' . $serviceId . '/' . $action,
+            $idempotencyKey,
+            $requestId,
+            true,
+        );
+
+        try {
+            $operation = AgentOperation::fromPayload($response['operation'] ?? []);
+        } catch (AgentException $exception) {
+            // A 2xx control response means the agent may have dispatched even
+            // when its operation payload is unusable.
+            throw new AgentException(
+                $exception->errorCode,
+                $exception->getMessage(),
+                502,
+                true,
+                $exception,
+                $exception->agentCode,
+            );
+        }
+        if ($operation->serviceId !== $serviceId || $operation->action !== $action) {
+            throw new AgentException('invalid_response', 'The host agent returned an operation for another request.', 502, true);
+        }
+
+        return $operation;
+    }
+
+    private function assertServiceId(string $serviceId): void
+    {
+        if (! preg_match(self::SERVICE_PATTERN, $serviceId)) {
+            throw new AgentException('invalid_service_id', 'The host agent service ID is invalid.', 422);
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function get(string $path): array
+    {
+        return $this->request('GET', $path);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function post(string $path): array
+    {
+        return $this->request('POST', $path);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function request(
+        string $method,
+        string $path,
+        string $idempotencyKey = '',
+        ?string $requestId = null,
+        bool $control = false,
+    ): array {
+        $this->config->assertUsable();
+        $requestId ??= HostAgentSigner::requestId();
+        $nonce = HostAgentSigner::nonce();
+        $timestamp = (string) time();
+        $body = '';
+        $signature = HostAgentSigner::sign(
+            $method,
+            $path,
+            $this->config->keyId,
+            $timestamp,
+            $nonce,
+            $requestId,
+            $idempotencyKey,
+            $body,
+            $this->config->secretBytes(),
+        );
+
+        $headers = [
+            'X-NLP-Key-Id' => $this->config->keyId,
+            'X-NLP-Timestamp' => $timestamp,
+            'X-NLP-Nonce' => $nonce,
+            'X-NLP-Request-Id' => $requestId,
+            'X-NLP-Signature' => $signature,
+        ];
+        if ($idempotencyKey !== '') {
+            $headers['Idempotency-Key'] = $idempotencyKey;
+        }
+
+        try {
+            $response = $this->transport->send(
+                $method,
+                $this->config->url($path),
+                $headers,
+                $body,
+                $this->config->timeoutMs,
+                $this->config->maxResponseBytes,
+            );
+        } catch (AgentException $exception) {
+            throw new AgentException(
+                $exception->errorCode,
+                $exception->getMessage(),
+                $exception->httpStatus,
+                $control,
+                $exception,
+                $exception->agentCode,
+            );
+        }
+
+        $echo = $response->header('X-NLP-Request-Id');
+        if (count($echo) !== 1 || $echo[0] !== $requestId) {
+            throw new AgentException('invalid_response', 'The host agent response did not echo the request ID.', 502, $control);
+        }
+
+        if ($response->status < 200 || $response->status >= 300) {
+            $this->throwResponseError($response, $control);
+        }
+
+        $contentType = $response->header('Content-Type');
+        if ($contentType === [] || ! str_contains(strtolower($contentType[0]), 'application/json')) {
+            throw new AgentException('invalid_response', 'The host agent returned an unexpected content type.', 502, $control);
+        }
+
+        try {
+            $decoded = json_decode($response->body, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw new AgentException('invalid_response', 'The host agent returned invalid JSON.', 502, $control);
+        }
+
+        if (! is_array($decoded)) {
+            throw new AgentException('invalid_response', 'The host agent returned an invalid response.', 502, $control);
+        }
+
+        return $decoded;
+    }
+
+    private function throwResponseError(AgentResponse $response, bool $control): never
+    {
+        $agentCode = null;
+        $error = json_decode($response->body, true);
+        if (is_array($error) && is_array($error['error'] ?? null)) {
+            $candidate = $error['error']['code'] ?? null;
+            if (is_string($candidate) && preg_match('/^[a-z0-9_]{1,64}$/', $candidate)) {
+                $agentCode = $candidate;
+            }
+        }
+
+        $possiblyDispatched = $control && $response->status >= 500;
+        $httpStatus = match (true) {
+            $response->status === 401 => 502,
+            $response->status === 403 => 502,
+            $response->status === 404 => 502,
+            $response->status === 409 => 409,
+            $response->status === 429 => 429,
+            $response->status >= 500 => 503,
+            default => 502,
+        };
+        $errorCode = match (true) {
+            $response->status === 401 => 'authentication_failed',
+            $response->status === 403 => 'agent_forbidden',
+            $response->status === 404 => 'agent_not_found',
+            $response->status === 409 => match ($agentCode) {
+                'operation_in_progress' => 'operation_in_progress',
+                'idempotency_conflict' => 'idempotency_conflict',
+                default => 'state_conflict',
+            },
+            $response->status === 429 => 'rate_limited',
+            $response->status >= 500 => 'unavailable',
+            default => 'agent_error',
+        };
+        $message = match ($errorCode) {
+            'operation_in_progress' => 'The host agent already has an operation in progress for this service.',
+            'idempotency_conflict' => 'The host agent rejected the idempotency key.',
+            'state_conflict' => 'The host agent refused the action because the service state changed.',
+            'rate_limited' => 'The host agent is rate limiting requests.',
+            'authentication_failed' => 'The host agent rejected the request.',
+            'agent_forbidden', 'agent_not_found' => 'The host agent configuration does not match this service.',
+            'unavailable' => 'The host agent is unavailable.',
+            default => 'The host agent returned an error.',
+        };
+
+        throw new AgentException($errorCode, $message, $httpStatus, $possiblyDispatched, null, $agentCode);
+    }
+}

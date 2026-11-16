@@ -1,5 +1,5 @@
 {
-    "name": "nuframe/nulaunchpad",
+    "name": "bkmcoding/nulaunchpad",
     "description": "A read-mostly home-lab launchpad extension for Pterodactyl 2.0.",
     "type": "library",
     "license": "MIT",

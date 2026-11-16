@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nuframe/nulaunchpad/host-agent/internal/audit"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/auth"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/config"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/health"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/launchd"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/operations"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/audit"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/auth"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/health"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
 )
 
 type testReplay struct {

@@ -1,4 +1,4 @@
-module github.com/nuframe/nulaunchpad/host-agent
+module github.com/bkmcoding/nulaunchpad/host-agent
 
 go 1.23
 

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nuframe/nulaunchpad/host-agent/internal/auth"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/auth"
 )
 
 const maxResponseBytes = 1 << 20

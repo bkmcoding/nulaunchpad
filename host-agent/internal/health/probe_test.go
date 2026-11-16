@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nuframe/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
 )
 
 func TestClassifiesExpectedAndUnexpectedStatuses(t *testing.T) {

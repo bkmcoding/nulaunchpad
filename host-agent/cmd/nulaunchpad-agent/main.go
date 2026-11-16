@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nuframe/nulaunchpad/host-agent/internal/api"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/audit"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/config"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/launchd"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/operations"
-	"github.com/nuframe/nulaunchpad/host-agent/internal/replay"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/api"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/audit"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/replay"
 )
 
 func main() {

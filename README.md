@@ -2,10 +2,11 @@
 
 NuLaunchpad is a Pterodactyl 2.0 extension that adds a small home-lab launchpad to the account area and a root-admin catalog editor.
 
-It is a **standalone repository**. The Panel extension, macOS host agent, public
-gateway templates, documentation, tests and CI live together here. The
-repository root is the extension root: the PHP provider, database migrations,
-and the SDK-native frontend are installed and packaged from this directory.
+It is the **canonical standalone repository**. The Panel extension, macOS host
+agent, public gateway templates, documentation, tests and CI live together
+here. The repository root is the extension root: the PHP provider, database
+migrations, and the SDK-native frontend are installed and packaged from this
+directory.
 
 ## Repository layout
 

@@ -1,0 +1,452 @@
+import type { SdkServer, SdkServerResources } from '@pterodactyl/sdk';
+import type {
+    AdminService,
+    AdminServicePayload,
+    HealthResult,
+    HealthState,
+    LaunchpadService,
+    ServerState,
+    ServiceInput,
+    AgentServiceState,
+    AgentActionType,
+    AgentOperation,
+    AgentOperationState,
+    ServicePermissions,
+    ServiceKind,
+    Tone,
+} from './types';
+
+export function formatBytes(bytes: number | null | undefined): string {
+    if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
+        return '—';
+    }
+
+    if (bytes < 1024) {
+        return `${Math.round(bytes)} B`;
+    }
+
+    const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+    let value = bytes / 1024;
+    let unit = units[0];
+
+    for (let index = 1; index < units.length && value >= 1024; index += 1) {
+        value /= 1024;
+        unit = units[index];
+    }
+
+    return `${value.toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2)} ${unit}`;
+}
+
+export function formatMegabytes(megabytes: number | null | undefined): string {
+    if (megabytes === null || megabytes === undefined) {
+        return '—';
+    }
+
+    return formatBytes(megabytes * 1024 * 1024);
+}
+
+export function formatPercent(value: number | null | undefined): string {
+    return value === null || value === undefined || !Number.isFinite(value)
+        ? '—'
+        : `${value.toFixed(1)}%`;
+}
+
+export function formatUptime(milliseconds: number | null | undefined): string {
+    if (milliseconds === null || milliseconds === undefined || milliseconds <= 0) {
+        return '—';
+    }
+
+    const totalMinutes = Math.floor(milliseconds / 60000);
+
+    if (totalMinutes < 1) {
+        return '< 1m';
+    }
+
+    const days = Math.floor(totalMinutes / 1440);
+    const hours = Math.floor((totalMinutes % 1440) / 60);
+    const minutes = totalMinutes % 60;
+
+    if (days > 0) {
+        return `${days}d ${hours}h`;
+    }
+
+    if (hours > 0) {
+        return `${hours}h ${minutes}m`;
+    }
+
+    return `${minutes}m`;
+}
+
+export function serverState(server: SdkServer, resources?: SdkServerResources): ServerState {
+    if (server.attributes.is_suspended || server.attributes.status === 'suspended') {
+        return 'suspended';
+    }
+
+    if (server.attributes.is_installing || server.attributes.status === 'installing') {
+        return 'installing';
+    }
+
+    if (server.attributes.is_transferring) {
+        return 'transferring';
+    }
+
+    if (server.attributes.status === 'restoring_backup') {
+        return 'restoring';
+    }
+
+    const current = resources?.attributes.current_state;
+
+    if (current === 'running' || current === 'starting' || current === 'stopping') {
+        return current;
+    }
+
+    if (current === 'stopped' || current === 'offline') {
+        return current;
+    }
+
+    return 'unknown';
+}
+
+export function stateLabel(state: ServerState): string {
+    return {
+        running: 'Running',
+        starting: 'Starting',
+        stopping: 'Stopping',
+        stopped: 'Stopped',
+        offline: 'Offline',
+        suspended: 'Suspended',
+        installing: 'Installing',
+        transferring: 'Transferring',
+        restoring: 'Restoring',
+        unknown: 'Unknown',
+    }[state];
+}
+
+export function stateTone(state: ServerState): Tone {
+    if (state === 'running') return 'success';
+    if (state === 'starting' || state === 'stopping' || state === 'restoring') return 'warning';
+    if (state === 'suspended' || state === 'unknown') return 'danger';
+    if (state === 'installing' || state === 'transferring') return 'info';
+    return 'neutral';
+}
+
+export function healthLabel(state: HealthState): string {
+    return {
+        up: 'Up',
+        degraded: 'Degraded',
+        down: 'Down',
+        unknown: 'Unknown',
+    }[state];
+}
+
+export function healthTone(state: HealthState): Tone {
+    const tones: Record<HealthState, Tone> = {
+        up: 'success',
+        degraded: 'warning',
+        down: 'danger',
+        unknown: 'neutral',
+    };
+
+    return tones[state];
+}
+
+export function healthSummary(health: HealthResult[]): {
+    up: number;
+    degraded: number;
+    down: number;
+    unknown: number;
+} {
+    return health.reduce(
+        (summary, result) => {
+            summary[result.state] += 1;
+            return summary;
+        },
+        { up: 0, degraded: 0, down: 0, unknown: 0 }
+    );
+}
+
+export function completeHealthResults(
+    results: Record<string, HealthResult>,
+    healthIds: number[],
+    options: { loading: boolean; error: boolean; checkedAt: string }
+): Record<string, HealthResult> {
+    if (options.loading) {
+        return results;
+    }
+
+    const completed = { ...results };
+
+    for (const id of healthIds) {
+        const key = String(id);
+
+        if (completed[key]) {
+            continue;
+        }
+
+        completed[key] = {
+            state: 'unknown',
+            http_status: null,
+            latency_ms: null,
+            checked_at: options.checkedAt,
+            message: options.error
+                ? 'Health checks could not be refreshed.'
+                : 'This service was not checked.',
+        };
+    }
+
+    return completed;
+}
+
+export function fallbackPermissions(server: SdkServer): ServicePermissions {
+    const permissions = server.meta?.user_permissions ?? [];
+    const all = server.attributes.server_owner || permissions.includes('*');
+
+    return {
+        start: all || permissions.includes('control.start'),
+        stop: all || permissions.includes('control.stop'),
+    };
+}
+
+export function permissionsFor(
+    server: SdkServer,
+    permissions: Record<string, ServicePermissions>
+): ServicePermissions {
+    return permissions[server.attributes.uuid] ?? fallbackPermissions(server);
+}
+
+export function canPower(server: SdkServer, permissions: ServicePermissions, signal: 'start' | 'stop'): boolean {
+    if (server.attributes.is_suspended || server.attributes.is_installing || server.attributes.is_transferring) {
+        return false;
+    }
+
+    return signal === 'start' ? permissions.start : permissions.stop;
+}
+
+export function mergeVisibleServices(
+    services: LaunchpadService[],
+    servers: SdkServer[]
+): LaunchpadService[] {
+    const serverIds = new Set(servers.map((server) => server.attributes.uuid));
+
+    return [...services]
+        .filter((service) => service.kind === 'link'
+            || service.kind === 'agent'
+            || (service.server_uuid !== null && serverIds.has(service.server_uuid)))
+        .sort((left, right) => left.sort_order - right.sort_order || left.label.localeCompare(right.label));
+}
+
+export function agentStateLabel(state: AgentServiceState | null | undefined): string {
+    return {
+        running: 'Running',
+        starting: 'Starting',
+        stopping: 'Stopping',
+        stopped: 'Stopped',
+        error: 'Error',
+        unknown: 'Unknown',
+    }[state ?? 'unknown'];
+}
+
+export function agentStateTone(state: AgentServiceState | null | undefined): Tone {
+    const tones: Record<AgentServiceState, Tone> = {
+        running: 'success',
+        starting: 'warning',
+        stopping: 'warning',
+        stopped: 'neutral',
+        error: 'danger',
+        unknown: 'neutral',
+    };
+
+    return tones[state ?? 'unknown'];
+}
+
+export function agentOperationActive(operation: AgentOperation | null | undefined): boolean {
+    return operation?.state === 'requested' || operation?.state === 'accepted';
+}
+
+export function canControlAgent(
+    service: LaunchpadService,
+    action: AgentActionType,
+    operation: AgentOperation | null | undefined = service.agent_operation
+): boolean {
+    if (!service.can_control || !service.agent_actions?.includes(action)) {
+        return false;
+    }
+
+    if (agentOperationActive(operation)) {
+        return false;
+    }
+
+    if (operation?.state === 'unknown' && !operation.acknowledged_at) {
+        return false;
+    }
+
+    if (action === 'start') {
+        return service.agent_state === 'stopped' || service.agent_state === 'error';
+    }
+
+    return service.agent_state === 'running' || service.agent_state === 'error';
+}
+
+export function agentOperationLabel(operation: AgentOperation | null | undefined): string | null {
+    if (!operation) {
+        return null;
+    }
+
+    const starting = operation.action === 'start';
+    return {
+        requested: starting ? 'Starting…' : 'Stopping…',
+        accepted: starting ? 'Starting…' : 'Stopping…',
+        succeeded: starting ? 'Started' : 'Stopped',
+        noop: starting ? 'Already running' : 'Already stopped',
+        failed: starting ? 'Start failed' : 'Stop failed',
+        unknown: 'Outcome unknown',
+    }[operation.state];
+}
+
+export function agentOperationTone(operation: AgentOperation | null | undefined): Tone {
+    if (!operation) {
+        return 'neutral';
+    }
+
+    const tones: Record<AgentOperationState, Tone> = {
+        requested: 'warning',
+        accepted: 'warning',
+        succeeded: 'success',
+        noop: 'neutral',
+        failed: 'danger',
+        unknown: 'danger',
+    };
+
+    return tones[operation.state];
+}
+
+export function groupServices(services: LaunchpadService[]): Array<[string, LaunchpadService[]]> {
+    const groups = new Map<string, LaunchpadService[]>();
+
+    for (const service of services) {
+        const group = service.group_label?.trim() || 'Services';
+        groups.set(group, [...(groups.get(group) ?? []), service]);
+    }
+
+    return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right));
+}
+
+export function serverById(servers: SdkServer[]): Map<string, SdkServer> {
+    return new Map(servers.map((server) => [server.attributes.uuid, server]));
+}
+
+export function emptyServiceInput(): ServiceInput {
+    return {
+        label: '',
+        kind: 'link',
+        url: '',
+        server_uuid: '',
+        icon: '',
+        group_label: '',
+        sort_order: '0',
+        is_visible: true,
+        health_url: '',
+        health_expected_status: '',
+        allow_private: false,
+        agent_service_id: '',
+    };
+}
+
+export function serviceInput(service: AdminService): ServiceInput {
+    return {
+        label: service.label,
+        kind: service.kind,
+        url: service.url ?? '',
+        server_uuid: service.server_uuid ?? '',
+        icon: service.icon ?? '',
+        group_label: service.group_label ?? '',
+        sort_order: String(service.sort_order),
+        is_visible: service.is_visible,
+        health_url: service.health_url ?? '',
+        health_expected_status: service.health_expected_status === null ? '' : String(service.health_expected_status),
+        allow_private: service.allow_private,
+        agent_service_id: service.agent_service_id ?? '',
+    };
+}
+
+export function validateServiceInput(input: ServiceInput): string[] {
+    const errors: string[] = [];
+
+    if (input.label.trim() === '') {
+        errors.push('A label is required.');
+    }
+
+    if (input.kind === 'link' && !isHttpUrl(input.url)) {
+        errors.push('A link needs an HTTP or HTTPS URL.');
+    }
+
+    if (input.kind === 'pterodactyl' && input.server_uuid.trim() === '') {
+        errors.push('Choose a Pterodactyl server.');
+    }
+
+    if (input.kind === 'agent' && input.agent_service_id.trim() === '') {
+        errors.push('Choose a discovered host agent service.');
+    }
+
+    if (input.kind === 'agent' && input.agent_service_id.trim() !== '' && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(input.agent_service_id.trim())) {
+        errors.push('The host agent service ID is invalid.');
+    }
+
+    if (input.kind === 'link' && input.health_url.trim() !== '' && !isHttpUrl(input.health_url)) {
+        errors.push('The health URL must use HTTP or HTTPS.');
+    }
+
+    if (input.kind === 'link' && input.health_expected_status.trim() !== '') {
+        const status = Number(input.health_expected_status);
+        if (!Number.isInteger(status) || status < 100 || status > 599) {
+            errors.push('The expected HTTP status must be between 100 and 599.');
+        }
+    }
+
+    if (input.sort_order.trim() === '' || !Number.isInteger(Number(input.sort_order)) || Number(input.sort_order) < 0) {
+        errors.push('Sort order must be a non-negative whole number.');
+    }
+
+    return errors;
+}
+
+export function toAdminPayload(input: ServiceInput): AdminServicePayload {
+    const kind: ServiceKind = input.kind;
+    const link = kind === 'link';
+    const agent = kind === 'agent';
+
+    return {
+        label: input.label.trim(),
+        kind,
+        url: link ? input.url.trim() : null,
+        server_uuid: kind === 'pterodactyl' ? input.server_uuid.trim() : null,
+        icon: nullable(input.icon),
+        group_label: nullable(input.group_label),
+        sort_order: Number(input.sort_order) || 0,
+        is_visible: input.is_visible,
+        health_url: link ? nullable(input.health_url) : null,
+        health_expected_status: link && input.health_expected_status.trim() !== ''
+            ? Number(input.health_expected_status)
+            : null,
+        allow_private: link ? input.allow_private : false,
+        agent_service_id: agent ? input.agent_service_id.trim() || null : null,
+    };
+}
+
+export function isHttpUrl(value: string): boolean {
+    if (value.trim() === '') {
+        return false;
+    }
+
+    try {
+        const url = new URL(value.trim());
+        return url.protocol === 'http:' || url.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
+function nullable(value: string): string | null {
+    const trimmed = value.trim();
+    return trimmed === '' ? null : trimmed;
+}

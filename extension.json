@@ -1,0 +1,46 @@
+{
+    "$schema": "https://pterodactyl.io/schema/extension.json",
+    "id": "nulaunchpad",
+    "name": "NuLaunchpad",
+    "version": "1.0.0",
+    "description": "A read-mostly home-lab launchpad with service links, health checks, and permission-aware Pterodactyl power controls.",
+    "author": "Michael Hannan <116211644+bkmcoding@users.noreply.github.com>",
+    "license": "MIT",
+    "icon": "rocket",
+    "requires": {
+        "panel": "^2.0.0-dev",
+        "sdk": ">=2.0.0-beta.6 <3.0",
+        "php": "^8.3"
+    },
+    "provider": "NuLaunchpad\\NuLaunchpadProvider",
+    "autoload": {
+        "NuLaunchpad\\": "src"
+    },
+    "ui": {
+        "entry": "dist/client.js",
+        "mode": "native",
+        "prefix": "nlp",
+        "screens": [
+            {
+                "id": "launchpad",
+                "area": "account",
+                "path": "launchpad",
+                "nav": {
+                    "label": "Launchpad",
+                    "icon": "rocket",
+                    "order": 20
+                }
+            },
+            {
+                "id": "admin-links",
+                "area": "admin",
+                "path": "launchpad-links",
+                "nav": {
+                    "label": "Launchpad links",
+                    "icon": "list",
+                    "order": 20
+                }
+            }
+        ]
+    }
+}

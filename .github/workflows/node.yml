@@ -1,0 +1,65 @@
+name: Node checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  node-checks:
+    name: Typecheck, test, build and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Run documentation tests
+        run: npm run test:docs
+
+      - name: Run gateway tests
+        run: npm run test:gateway
+
+      - name: Build extension
+        run: npm run build
+
+      - name: Package extension
+        run: npm run package
+
+      - name: Verify extension archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -l nulaunchpad.pteroext > /tmp/nulaunchpad-archive.txt
+          cat /tmp/nulaunchpad-archive.txt
+          grep -q 'extension.json' /tmp/nulaunchpad-archive.txt
+          grep -q 'composer.json' /tmp/nulaunchpad-archive.txt
+          grep -q 'dist/client.js' /tmp/nulaunchpad-archive.txt
+          if grep -q 'host-agent' /tmp/nulaunchpad-archive.txt; then
+            echo 'host agent must remain outside the Panel extension archive' >&2
+            exit 1
+          fi

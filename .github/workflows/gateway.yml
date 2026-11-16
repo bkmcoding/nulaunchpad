@@ -1,0 +1,32 @@
+name: Gateway template checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gateway-tests:
+    name: Python gateway tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run queue guard tests
+        working-directory: deploy/gateway/comfyui
+        run: python3 -m unittest -v test_queue_guard
+
+      - name: Run Caddy WebSocket rewrite tests
+        working-directory: deploy/gateway/comfyui
+        run: python3 -m unittest -v test_ws_rewrite

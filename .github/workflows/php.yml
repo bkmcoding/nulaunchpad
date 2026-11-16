@@ -1,0 +1,64 @@
+name: PHP checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  php-checks:
+    name: Lint and test (PHP 8.3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl
+          coverage: none
+          tools: none
+
+      - name: Lint PHP sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r -d '' file; do
+            echo "php -l $file"
+            php -l "$file"
+            count=$((count + 1))
+          done < <(find src routes database tests/php -type f -name '*.php' -print0)
+          if [ "$count" -eq 0 ]; then
+            echo "No NuLaunchpad PHP files found." >&2
+            exit 1
+          fi
+          echo "Linted $count PHP file(s)."
+
+      - name: Run HMAC contract vectors
+        run: php tests/php/agent_hmac_vectors.php
+
+      - name: Run signer tests
+        run: php tests/php/agent_signer_test.php
+
+      - name: Run agent client tests
+        run: php tests/php/agent_client_test.php
+
+      - name: Run agent operation tests
+        run: php tests/php/agent_operation_test.php
+
+      - name: Run agent health tests
+        run: php tests/php/agent_health_test.php
+
+      - name: Run policy tests
+        run: php tests/php/policy.php
+
+      - name: Run controller health tests
+        run: php tests/php/controller_health_integration.php

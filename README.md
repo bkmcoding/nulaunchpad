@@ -195,6 +195,27 @@ builds `host-agent/dist/nulaunchpad-agent-darwin-universal.tar.gz` on macOS
 (requires `lipo`). `npm run test:agent` runs the disposable LaunchAgent install
 smoke test.
 
+## Releases
+
+Tag-driven releases are built and published by
+[`.github/workflows/release.yml`](.github/workflows/release.yml). The tag must
+match both `package.json` and `extension.json` versions:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The workflow runs the frontend and documentation checks, builds and verifies
+`nulaunchpad.pteroext` on Linux, builds and tests the universal macOS host agent
+on macOS, and publishes both files as assets on a GitHub Release:
+
+- `nulaunchpad.pteroext`
+- `nulaunchpad-agent-darwin-universal.tar.gz`
+
+Re-running the workflow for an existing release uploads the artifacts again
+with replacement enabled.
+
 After enabling the extension, the Panel runs the migration automatically. The account screen is available to signed-in users and the catalog editor is available to root administrators.
 
 ## Host agent control

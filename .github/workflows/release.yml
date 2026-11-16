@@ -1,0 +1,160 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    name: Build Panel extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify tag matches manifests
+        env:
+          TAG_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node -e "const fs = require('fs'); const version = process.env.TAG_VERSION.replace(/^v/, ''); const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')); const ext = JSON.parse(fs.readFileSync('extension.json', 'utf8')); if (pkg.version !== version || ext.version !== version) { console.error('tag ' + process.env.TAG_VERSION + ' does not match package.json (' + pkg.version + ') and extension.json (' + ext.version + ')'); process.exit(1); }"
+
+      - name: Run checks
+        run: npm run check
+
+      - name: Package extension
+        run: npm run package
+
+      - name: Verify extension archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -l nulaunchpad.pteroext > /tmp/nulaunchpad-archive.txt
+          cat /tmp/nulaunchpad-archive.txt
+          grep -q 'extension.json' /tmp/nulaunchpad-archive.txt
+          grep -q 'composer.json' /tmp/nulaunchpad-archive.txt
+          grep -q 'dist/client.js' /tmp/nulaunchpad-archive.txt
+          if grep -q 'host-agent' /tmp/nulaunchpad-archive.txt; then
+            echo 'host agent must remain outside the Panel extension archive' >&2
+            exit 1
+          fi
+
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nulaunchpad-extension
+          path: nulaunchpad.pteroext
+          if-no-files-found: error
+
+  host-agent:
+    name: Build macOS host agent
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: host-agent/go.mod
+          cache-dependency-path: host-agent/go.sum
+
+      - name: Test
+        working-directory: host-agent
+        run: go test ./...
+
+      - name: Vet
+        working-directory: host-agent
+        run: go vet ./...
+
+      - name: Package universal macOS agent
+        run: npm run package:agent
+
+      - name: Verify host-agent archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE=host-agent/dist/nulaunchpad-agent-darwin-universal.tar.gz
+          test -f "$ARCHIVE"
+          tar -tzf "$ARCHIVE" > /tmp/nulaunchpad-agent-archive.txt
+          cat /tmp/nulaunchpad-agent-archive.txt
+          grep -q './nulaunchpad-agent' /tmp/nulaunchpad-agent-archive.txt
+          grep -q './install-agent.sh' /tmp/nulaunchpad-agent-archive.txt
+          grep -q './com.nulaunchpad.agent.plist' /tmp/nulaunchpad-agent-archive.txt
+
+      - name: Upload host-agent artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nulaunchpad-host-agent
+          path: host-agent/dist/nulaunchpad-agent-darwin-universal.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs:
+      - extension
+      - host-agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f release-assets/nulaunchpad.pteroext
+          test -f release-assets/nulaunchpad-agent-darwin-universal.tar.gz
+          ls -lh release-assets
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=(
+            release-assets/nulaunchpad.pteroext
+            release-assets/nulaunchpad-agent-darwin-universal.tar.gz
+          )
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "NuLaunchpad $TAG" \
+              --generate-notes
+          fi

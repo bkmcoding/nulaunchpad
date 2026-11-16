@@ -1,0 +1,433 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nuframe/nulaunchpad/host-agent/internal/audit"
+	"github.com/nuframe/nulaunchpad/host-agent/internal/auth"
+	"github.com/nuframe/nulaunchpad/host-agent/internal/config"
+	"github.com/nuframe/nulaunchpad/host-agent/internal/health"
+	"github.com/nuframe/nulaunchpad/host-agent/internal/launchd"
+	"github.com/nuframe/nulaunchpad/host-agent/internal/operations"
+)
+
+type testReplay struct {
+	seen map[string]bool
+}
+
+func (r *testReplay) Accept(keyID, nonce string, _ time.Time) (bool, error) {
+	key := keyID + "\x00" + nonce
+	if r.seen[key] {
+		return false, nil
+	}
+	r.seen[key] = true
+
+	return true, nil
+}
+
+func TestReadOnlyEndpoints(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{
+		Services: []config.Service{
+			{
+				ID:      "llm",
+				Name:    "Local LLM",
+				Kind:    "http",
+				Actions: []string{"health"},
+				Health: &config.HealthConfig{
+					URL:       backend.URL,
+					TimeoutMS: 1000,
+				},
+			},
+		},
+	}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	server.Probe = health.NewProbe()
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	hostResponse := doSignedRequest(t, httpServer.URL, http.MethodGet, "/v1/host", "550e8400-e29b-41d4-a716-446655440000", "4pXr9c2K8mQz7sV1nB6tLw", "")
+	if hostResponse.StatusCode != http.StatusOK {
+		t.Fatalf("host status = %d", hostResponse.StatusCode)
+	}
+	if hostResponse.Header.Get(auth.HeaderRequestID) != "550e8400-e29b-41d4-a716-446655440000" {
+		t.Fatalf("request id header = %q", hostResponse.Header.Get(auth.HeaderRequestID))
+	}
+	hostBody := readJSON(t, hostResponse)
+	if hostBody["api_version"] != "1.1" || hostBody["signing_revision"] != float64(2) {
+		t.Fatalf("host body = %#v", hostBody)
+	}
+	if !strings.Contains(hostBody["capabilities"].([]any)[0].(string), "health.http") {
+		t.Fatalf("capabilities = %#v", hostBody["capabilities"])
+	}
+
+	servicesResponse := doSignedRequest(t, httpServer.URL, http.MethodGet, "/v1/services", "6ba7b810-9dad-41d1-80b4-00c04fd430c8", "J9mK2pQ7sV4xN8cR1tY6uA", "")
+	servicesBody := readJSON(t, servicesResponse)
+	services := servicesBody["services"].([]any)
+	if len(services) != 1 {
+		t.Fatalf("services = %#v", services)
+	}
+	service := services[0].(map[string]any)
+	if service["id"] != "llm" || service["state"] != "unknown" {
+		t.Fatalf("service = %#v", service)
+	}
+
+	healthResponse := doSignedRequest(t, httpServer.URL, http.MethodPost, "/v1/services/llm/health", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "Q2wE5rT8yU1iO4pA7sD0fG", "")
+	healthBody := readJSON(t, healthResponse)
+	result := healthBody["health"].(map[string]any)
+	if result["state"] != "up" {
+		t.Fatalf("health = %#v", result)
+	}
+
+	startResponse := doSignedRequest(t, httpServer.URL, http.MethodPost, "/v1/services/llm/start", "9b2f6c1e-3a4d-4e5f-8a7b-1c2d3e4f5a6b", "5tQ2wR8mK4pL9sV3xZ7bCg", "")
+	if startResponse.StatusCode != http.StatusBadRequest {
+		t.Fatalf("start status = %d, want 400 for a missing idempotency key", startResponse.StatusCode)
+	}
+}
+
+type fakeLaunchdRunner struct {
+	mu      sync.Mutex
+	loaded  bool
+	running bool
+	command []string
+}
+
+func (r *fakeLaunchdRunner) Print(_ context.Context, _ string) (string, string, int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if !r.loaded {
+		return "", "Could not find service", 113, nil
+	}
+	if r.running {
+		return "state = running\npid = 1234\n", "", 0, nil
+	}
+
+	return "state = not running\nlast exit code = 0\n", "", 0, nil
+}
+
+func (r *fakeLaunchdRunner) Command(_ context.Context, action, _, _ string) (string, string, int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.command = append(r.command, action)
+
+	switch action {
+	case "bootstrap":
+		r.loaded = true
+	case "kickstart":
+		r.loaded = true
+		r.running = true
+	case "bootout":
+		r.loaded = false
+		r.running = false
+	}
+
+	return "", "", 0, nil
+}
+
+func TestSignedStartStopAndOperationPolling(t *testing.T) {
+	home := t.TempDir()
+	agents := filepath.Join(home, "Library", "LaunchAgents")
+	if err := os.MkdirAll(agents, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plistPath := filepath.Join(agents, "com.example.llm.plist")
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.example.llm</string></dict></plist>`
+	if err := os.WriteFile(plistPath, []byte(plist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	operationPath := filepath.Join(t.TempDir(), "operations.json")
+	store, _, err := operations.Open(operationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	auditor, err := audit.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auditor.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "llm",
+		Name:    "Local LLM",
+		Kind:    "launchd",
+		Actions: []string{"health", "start", "stop"},
+		Label:   "com.example.llm",
+		Plist:   plistPath,
+	}}}
+	runner := &fakeLaunchdRunner{}
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, auditor)
+	server.HomeDir = home
+	server.UID = os.Getuid()
+	server.Operations = store
+	server.OperationTimeout = 2 * time.Second
+	server.PollInterval = 5 * time.Millisecond
+	server.Launchd = launchd.Provider{UID: server.UID, Runner: runner}
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	startID := "9b2f6c1e-3a4d-4e5f-8a7b-1c2d3e4f5a6b"
+	start := doSignedControl(t, httpServer.URL, "/v1/services/llm/start", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "Q2wE5rT8yU1iO4pA7sD0fG", startID)
+	if start.StatusCode != http.StatusAccepted {
+		t.Fatalf("start status = %d: %s", start.StatusCode, readRaw(t, start))
+	}
+	operation := readJSON(t, start)["operation"].(map[string]any)
+	operationID := operation["id"].(string)
+
+	if terminal := waitForOperation(t, httpServer.URL, operationID, 2*time.Second); terminal["state"] != "succeeded" {
+		t.Fatalf("start operation = %#v", terminal)
+	}
+	if len(runner.command) != 2 || runner.command[0] != "bootstrap" || runner.command[1] != "kickstart" {
+		t.Fatalf("start commands = %#v", runner.command)
+	}
+
+	stopID := "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f"
+	stop := doSignedControl(t, httpServer.URL, "/v1/services/llm/stop", "550e8400-e29b-41d4-a716-446655440000", "5tQ2wR8mK4pL9sV3xZ7bCg", stopID)
+	if stop.StatusCode != http.StatusAccepted {
+		t.Fatalf("stop status = %d: %s", stop.StatusCode, readRaw(t, stop))
+	}
+	stopOperation := readJSON(t, stop)["operation"].(map[string]any)
+	if terminal := waitForOperation(t, httpServer.URL, stopOperation["id"].(string), 2*time.Second); terminal["state"] != "succeeded" {
+		t.Fatalf("stop operation = %#v", terminal)
+	}
+	if len(runner.command) != 3 || runner.command[2] != "bootout" {
+		t.Fatalf("stop commands = %#v", runner.command)
+	}
+
+	duplicate := doSignedControl(t, httpServer.URL, "/v1/services/llm/start", "6ba7b810-9dad-41d1-80b4-00c04fd430c8", "J9mK2pQ7sV4xN8cR1tY6uA", startID)
+	if duplicate.StatusCode != http.StatusAccepted {
+		t.Fatalf("duplicate status = %d", duplicate.StatusCode)
+	}
+	if duplicateOperation := readJSON(t, duplicate)["operation"].(map[string]any); duplicateOperation["id"] != operationID {
+		t.Fatalf("duplicate operation = %#v, want %s", duplicateOperation["id"], operationID)
+	}
+
+	rawAudit, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawAudit), `"result":"accepted"`) || !strings.Contains(string(rawAudit), `"result":"succeeded"`) {
+		t.Fatalf("audit log missing accepted/succeeded: %s", rawAudit)
+	}
+}
+
+func waitForOperation(t *testing.T, base, id string, timeout time.Duration) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		response := doSignedGet(t, base, "/v1/operations/"+id)
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("operation status = %d: %s", response.StatusCode, readRaw(t, response))
+		}
+		operation := readJSON(t, response)["operation"].(map[string]any)
+		switch operation["state"] {
+		case "succeeded", "failed", "noop", "unknown":
+			return operation
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("operation %s did not finish", id)
+
+	return nil
+}
+
+func doSignedGet(t *testing.T, base, path string) *http.Response {
+	t.Helper()
+
+	requestID := fmt.Sprintf("%08x-0000-4000-8000-%012x", time.Now().UnixNano()&0xffffffff, time.Now().UnixNano()&0xffffffffffff)
+	nonce := testNonce(t)
+	timestamp := time.Now().Unix()
+	signature := auth.Sign(http.MethodGet, path, "nlp-test-1", timestamp, nonce, requestID, "", nil, []byte("01234567890123456789012345678901"))
+	request, err := http.NewRequest(http.MethodGet, base+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(auth.HeaderKeyID, "nlp-test-1")
+	request.Header.Set(auth.HeaderTimestamp, strconv.FormatInt(timestamp, 10))
+	request.Header.Set(auth.HeaderNonce, nonce)
+	request.Header.Set(auth.HeaderRequestID, requestID)
+	request.Header.Set(auth.HeaderSignature, signature)
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return response
+}
+
+func testNonce(t *testing.T) string {
+	t.Helper()
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func doSignedControl(t *testing.T, base, path, requestID, nonce, idempotency string) *http.Response {
+	t.Helper()
+
+	timestamp := time.Now().Unix()
+	signature := auth.Sign(http.MethodPost, path, "nlp-test-1", timestamp, nonce, requestID, idempotency, nil, []byte("01234567890123456789012345678901"))
+	request, err := http.NewRequest(http.MethodPost, base+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(auth.HeaderKeyID, "nlp-test-1")
+	request.Header.Set(auth.HeaderTimestamp, strconv.FormatInt(timestamp, 10))
+	request.Header.Set(auth.HeaderNonce, nonce)
+	request.Header.Set(auth.HeaderRequestID, requestID)
+	request.Header.Set(auth.HeaderSignature, signature)
+	request.Header.Set(auth.HeaderIdempotency, idempotency)
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return response
+}
+
+func readRaw(t *testing.T, response *http.Response) string {
+	t.Helper()
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(raw)
+}
+
+func TestRejectsInvalidSignatureAndEchoesRequestID(t *testing.T) {
+	cfg := config.Config{}
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	request, err := http.NewRequest(http.MethodGet, httpServer.URL+"/v1/host", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(auth.HeaderKeyID, "nlp-test-1")
+	request.Header.Set(auth.HeaderTimestamp, "1763139200")
+	request.Header.Set(auth.HeaderNonce, "4pXr9c2K8mQz7sV1nB6tLw")
+	request.Header.Set(auth.HeaderRequestID, "550e8400-e29b-41d4-a716-446655440000")
+	request.Header.Set(auth.HeaderSignature, "not-a-valid-signature")
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", response.StatusCode)
+	}
+	if response.Header.Get(auth.HeaderRequestID) != "550e8400-e29b-41d4-a716-446655440000" {
+		t.Fatalf("request id header = %q", response.Header.Get(auth.HeaderRequestID))
+	}
+
+	body := readJSON(t, response)
+	errorBody := body["error"].(map[string]any)
+	if errorBody["request_id"] != "550e8400-e29b-41d4-a716-446655440000" {
+		t.Fatalf("error request id = %#v", errorBody["request_id"])
+	}
+}
+
+func TestRejectsNonEmptyBody(t *testing.T) {
+	cfg := config.Config{}
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	request, err := http.NewRequest(http.MethodPost, httpServer.URL+"/v1/services/llm/health", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(auth.HeaderKeyID, "nlp-test-1")
+	request.Header.Set(auth.HeaderTimestamp, "1763139200")
+	request.Header.Set(auth.HeaderNonce, "4pXr9c2K8mQz7sV1nB6tLw")
+	request.Header.Set(auth.HeaderRequestID, "550e8400-e29b-41d4-a716-446655440000")
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.StatusCode)
+	}
+}
+
+func doSignedRequest(t *testing.T, base, method, path, requestID, nonce, body string) *http.Response {
+	t.Helper()
+
+	timestamp := int64(1763139200)
+	signature := auth.Sign(method, path, "nlp-test-1", timestamp, nonce, requestID, "", []byte(body), []byte("01234567890123456789012345678901"))
+
+	request, err := http.NewRequest(method, base+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(auth.HeaderKeyID, "nlp-test-1")
+	request.Header.Set(auth.HeaderTimestamp, "1763139200")
+	request.Header.Set(auth.HeaderNonce, nonce)
+	request.Header.Set(auth.HeaderRequestID, requestID)
+	request.Header.Set(auth.HeaderSignature, signature)
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return response
+}
+
+func readJSON(t *testing.T, response *http.Response) map[string]any {
+	t.Helper()
+	defer response.Body.Close()
+
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("invalid JSON %q: %v", string(raw), err)
+	}
+
+	return body
+}

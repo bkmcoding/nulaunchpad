@@ -1,0 +1,97 @@
+# NuLaunchpad host agent
+
+This is the macOS host agent. It exposes signed service discovery, health checks,
+and start/stop for existing allowlisted per-user LaunchAgents.
+
+## Scope
+
+- Go HTTP server, HTTPS only.
+- HMAC-SHA256 verification with the contract 1.1 / wire revision 2 canonical
+  string.
+- Persistent nonce file so a restart does not re-accept a replayed request.
+- Allowlisted `http` health services and `launchd` services with explicit
+  `health`, `start`, and/or `stop` actions. HTTP services cannot be controlled.
+- `GET /v1/host`, `GET /v1/services`, `POST /v1/services/{id}/health`,
+  `POST /v1/services/{id}/start`, `POST /v1/services/{id}/stop`, and
+  `GET /v1/operations/{id}`.
+- A durable file-backed operation/idempotency store, per-service lock, strict
+  pre-dispatch audit, launchd bootstrap/kickstart/bootout, a 30-second operation
+  deadline, and restart recovery (`running` becomes terminal `unknown`, never
+  re-dispatched).
+- No queue worker, configuration-write endpoint, plist creation, shell, or
+  arbitrary command action.
+
+The HTTP service is the simplest LLM slice: point it at LM Studio or a
+`llama-server` readiness endpoint. A `launchd` entry can combine the per-user
+job state with the same HTTP probe.
+
+## Build
+
+```bash
+cd host-agent
+go test ./...
+go vet ./...
+go build -o nulaunchpad-agent ./cmd/nulaunchpad-agent
+```
+
+## Configuration
+
+Copy `config.example.toml` to a local `0600` file and replace every
+`REPLACE_ME` path. Create the TLS certificate/key, the nonce file directory,
+the operation file directory, the audit directory, and each key file as the
+service user. A key file contains
+unpadded base64url secret material without a trailing newline and must contain
+at least 32 decoded bytes.
+
+The agent binds to one explicit private or loopback address. Do not bind
+`0.0.0.0` or expose it to the public internet. It does not enable CORS and the
+browser never talks to it.
+
+## Run
+
+```bash
+./nulaunchpad-agent -config "$HOME/Library/Application Support/NuLaunchpad/agent/config.toml"
+```
+
+The configured certificate and key are passed to Go's TLS server; TLS 1.2 is
+the minimum. This implementation does not yet add mTLS or source-IP allowlisting.
+
+## Install as a per-user LaunchAgent
+
+Run as the service user, never as root:
+
+```bash
+./packaging/install-agent.sh \
+  --binary ./nulaunchpad-agent \
+  --config "$HOME/Library/Application Support/NuLaunchpad/agent/config.toml"
+```
+
+The installer creates `~/Library/Application Support/NuLaunchpad/agent`,
+`~/Library/Logs/NuLaunchpad`, and `~/Library/LaunchAgents` with owner-only
+permissions, copies the binary and config, renders the plist template with the
+current `HOME`, and bootstraps `gui/$(id -u)/com.nulaunchpad.agent`. It does not
+generate certificates, keys, or secrets, and it refuses configs that still
+contain `REPLACE_ME`. Use `--no-start` to install without bootstrapping.
+
+Build a separate universal macOS archive with `npm run package:agent` from the
+repository root (or `./packaging/build-agent.sh` from this directory). The
+archive is `dist/nulaunchpad-agent-darwin-universal.tar.gz` and is independent
+of `nulaunchpad.pteroext`.
+
+## Install smoke test
+
+From the repository root, run:
+
+```bash
+npm run test:agent
+```
+
+The test requires macOS, Go, OpenSSL, curl, `launchctl`, and `lsof`. It builds a
+dummy HTTP service and a signed client, generates a disposable certificate,
+installs the agent with `packaging/install-agent.sh` under a temporary `HOME`,
+and uses unique `com.nulaunchpad.agent.smoke.<pid>` labels. It verifies an
+unsigned request is rejected, then checks `GET /v1/host`, `GET /v1/services`,
+and signed health for both `http` and `launchd` services. Control dispatch has Go
+unit/integration coverage but is not part of the disposable smoke script. The
+temporary plists, logs, and labels are removed on exit; the real agent label is
+not touched.

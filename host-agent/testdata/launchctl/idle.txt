@@ -1,0 +1,45 @@
+gui/501/com.nulaunchpad.fixture.idle = {
+	active count = 0
+	path = /tmp/nulaunchpad-fixtures/idle.plist
+	type = LaunchAgent
+	state = not running
+
+	program = /bin/sleep
+	arguments = {
+		/bin/sleep
+		300
+	}
+
+	stdout path = /tmp/nulaunchpad-fixtures/com.nulaunchpad.fixture.idle.out.log
+	stderr path = /tmp/nulaunchpad-fixtures/com.nulaunchpad.fixture.idle.err.log
+	inherited environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.fixture/Listeners
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => com.nulaunchpad.fixture.idle
+	}
+
+	domain = gui/501 [100002]
+	asid = 100002
+	minimum runtime = 10
+	exit timeout = 20
+	runs = 0
+	last exit code = (never exited)
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+	sanitizer flags = 0x0
+
+	properties = inferred program
+}

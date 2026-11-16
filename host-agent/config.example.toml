@@ -1,0 +1,43 @@
+# NuLaunchpad host agent configuration.
+#
+# Discovery, health, and start/stop are signed. Only the services listed here
+# can be controlled; requests can never supply a label, plist, or command.
+
+listen = "127.0.0.1:9443"
+tls_cert_file = "/Users/REPLACE_ME/Library/Application Support/NuLaunchpad/agent/agent.crt"
+tls_key_file = "/Users/REPLACE_ME/Library/Application Support/NuLaunchpad/agent/agent.key"
+nonce_file = "/Users/REPLACE_ME/Library/Application Support/NuLaunchpad/agent/nonces.jsonl"
+operation_file = "/Users/REPLACE_ME/Library/Application Support/NuLaunchpad/agent/operations.json"
+audit_file = "/Users/REPLACE_ME/Library/Logs/NuLaunchpad/agent-audit.jsonl"
+
+[[keys]]
+id = "nlp-local-1"
+secret_file = "/Users/REPLACE_ME/Library/Application Support/NuLaunchpad/agent/keys/nlp-local-1"
+
+[[services]]
+id = "llm"
+name = "Local LLM"
+kind = "http"
+actions = ["health"]
+
+[services.health]
+url = "http://127.0.0.1:9931/health"
+expected_status = 200
+timeout_ms = 3000
+
+# A controllable per-user LaunchAgent. The agent validates that the plist is a
+# regular, non-symlink file directly under ~/Library/LaunchAgents, is owned by
+# the agent user, is not group/world writable, contains this exact Label, and
+# uses an ExitTimeOut of 20-25 seconds when it sets one.
+#
+# [[services]]
+# id = "llm"
+# name = "Local LLM"
+# kind = "launchd"
+# label = "com.nulaunchpad.llm"
+# plist = "/Users/REPLACE_ME/Library/LaunchAgents/com.nulaunchpad.llm.plist"
+# actions = ["health", "start", "stop"]
+#
+# [services.health]
+# url = "http://127.0.0.1:9931/health"
+# expected_status = 200

@@ -1,0 +1,62 @@
+gui/501/com.nulaunchpad.fixture.exit7 = {
+	active count = 0
+	path = /tmp/nulaunchpad-fixtures/exit7.plist
+	type = LaunchAgent
+	state = not running
+
+	program = /bin/sh
+	arguments = {
+		/bin/sh
+		-c
+		exit 7
+	}
+
+	stdout path = /tmp/nulaunchpad-fixtures/com.nulaunchpad.fixture.exit7.out.log
+	stderr path = /tmp/nulaunchpad-fixtures/com.nulaunchpad.fixture.exit7.err.log
+	inherited environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.fixture/Listeners
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => com.nulaunchpad.fixture.exit7
+	}
+
+	domain = gui/501 [100002]
+	asid = 100002
+	minimum runtime = 10
+	exit timeout = 20
+	runs = 1
+	last exit code = 7
+
+	resource coalition = {
+		ID = 23514
+		type = resource
+		state = active
+		active count = 1
+		name = com.nulaunchpad.fixture.exit7
+	}
+
+	jetsam coalition = {
+		ID = 23515
+		type = jetsam
+		state = active
+		active count = 1
+		name = com.nulaunchpad.fixture.exit7
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+	sanitizer flags = 0x0
+
+	properties = inferred program
+}

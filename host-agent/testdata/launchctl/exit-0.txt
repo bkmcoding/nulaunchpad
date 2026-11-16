@@ -1,0 +1,60 @@
+gui/501/com.nulaunchpad.fixture.exit0 = {
+	active count = 0
+	path = /tmp/nulaunchpad-fixtures/exit0.plist
+	type = LaunchAgent
+	state = not running
+
+	program = /usr/bin/true
+	arguments = {
+		/usr/bin/true
+	}
+
+	stdout path = /tmp/nulaunchpad-fixtures/com.nulaunchpad.fixture.exit0.out.log
+	stderr path = /tmp/nulaunchpad-fixtures/com.nulaunchpad.fixture.exit0.err.log
+	inherited environment = {
+		SSH_AUTH_SOCK => /var/run/com.apple.launchd.fixture/Listeners
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => com.nulaunchpad.fixture.exit0
+	}
+
+	domain = gui/501 [100002]
+	asid = 100002
+	minimum runtime = 10
+	exit timeout = 20
+	runs = 1
+	last exit code = 0
+
+	resource coalition = {
+		ID = 23512
+		type = resource
+		state = active
+		active count = 1
+		name = com.nulaunchpad.fixture.exit0
+	}
+
+	jetsam coalition = {
+		ID = 23513
+		type = jetsam
+		state = active
+		active count = 1
+		name = com.nulaunchpad.fixture.exit0
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+	sanitizer flags = 0x0
+
+	properties = inferred program
+}

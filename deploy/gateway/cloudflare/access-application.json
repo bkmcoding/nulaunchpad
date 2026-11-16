@@ -1,0 +1,45 @@
+{
+  "name": "NuLaunchpad AI Gateway",
+  "domain": "gateway.example.com",
+  "type": "self_hosted",
+  "session_duration": "24h",
+  "allowed_idps": [
+    "REPLACE_WITH_IDP_ID"
+  ],
+  "auto_redirect_to_identity": false,
+  "policies": [
+    {
+      "name": "Humans",
+      "decision": "allow",
+      "include": [
+        {
+          "email": {
+            "email": "admin@example.com"
+          }
+        }
+      ]
+    },
+    {
+      "name": "client-a service token",
+      "decision": "non_identity",
+      "include": [
+        {
+          "service_token": {
+            "token_id": "REPLACE_WITH_CLIENT_A_TOKEN_ID"
+          }
+        }
+      ]
+    },
+    {
+      "name": "client-b service token",
+      "decision": "non_identity",
+      "include": [
+        {
+          "service_token": {
+            "token_id": "REPLACE_WITH_CLIENT_B_TOKEN_ID"
+          }
+        }
+      ]
+    }
+  ]
+}

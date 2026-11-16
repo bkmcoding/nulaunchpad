@@ -1,0 +1,230 @@
+{
+	admin 127.0.0.1:2019
+	auto_https off
+
+	# rate_limit is supplied by github.com/mholt/caddy-ratelimit. The standard
+	# Caddy binary does not include it; build with deploy/gateway/caddy/build.sh.
+	# The top-level IP zone runs before authentication. Zones inside each route
+	# run after basic_auth, so {http.auth.user.id} is populated.
+	order rate_limit before basic_auth
+
+	# TLS terminates at Cloudflare. cloudflared connects to this listener over
+	# loopback HTTP; Caddy does not obtain or serve a certificate. Keep 18080
+	# bound to loopback and never publish it directly.
+
+	# cloudflared is the only client and connects from loopback.
+	servers {
+		trusted_proxies static 127.0.0.1
+		client_ip_headers CF-Connecting-IP
+
+		# Bound header, body, and stall time. The body caps are applied per route
+		# below; these are the outer limits for slow or stalled clients.
+		max_header_size 16KiB
+		timeouts {
+			read_body 10m
+			read_body_idle 30s
+			read_header 10s
+			write_idle 2m
+			idle 2m
+		}
+	}
+}
+
+:18080 {
+	bind 127.0.0.1
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	# Unauthenticated abuse guard. This protects bcrypt and the upstreams from
+	# credential stuffing and request floods before basic_auth runs. Cloudflare's
+	# CF-Connecting-IP is the real client address on this loopback-only listener;
+	# Caddy's raw remote address would collapse every tunneled client to
+	# 127.0.0.1. IPv6 is grouped by /64 so cycling addresses does not create
+	# fresh buckets. Do not expose this listener outside the tunnel.
+	rate_limit {
+		zone auth_ip {
+			key {http.request.header.CF-Connecting-IP}
+			events 120
+			window 1m
+			ipv6_prefix 64
+		}
+	}
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>headers>CF-Access-Client-Secret delete
+				request>headers>Cf-Access-Jwt-Assertion delete
+			}
+		}
+	}
+
+	# Per-client authorization and quotas:
+	#   client-a -> transcription, speech, chat, and model discovery
+	#   client-b -> speech only
+	# Hashes are supplied from the private gateway.env; no plaintext key belongs
+	# in this file.
+	#
+	# Rate-limit state is in memory. A restart resets the current windows; this
+	# is abuse protection, not a durable billing ledger.
+
+	# Liveness only; this does not prove LiteLLM or any upstream is ready.
+	handle /health {
+		request_body {
+			max_size 1KB
+		}
+		respond "ok" 200
+	}
+
+	# whisper.cpp only exposes /inference. Caddy presents the OpenAI path and
+	# rewrites it before proxying. The model field is forwarded but ignored by
+	# whisper.cpp.
+	@transcription path /v1/audio/transcriptions
+	handle @transcription {
+		route {
+			request_body {
+				max_size 100MB
+			}
+
+			basic_auth {
+				client-a {env.CLIENT_A_BCRYPT_HASH}
+			}
+
+			rate_limit {
+				zone transcription_client {
+					key {http.auth.user.id}
+					events 10
+					window 1m
+				}
+				zone transcription_daily {
+					key {http.auth.user.id}
+					events 300
+					window 24h
+				}
+			}
+
+			rewrite /v1/audio/transcriptions /inference
+			reverse_proxy 127.0.0.1:8082 {
+				header_up -Authorization
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				header_up -CF-Connecting-IP
+				health_uri /health
+				health_interval 30s
+				health_timeout 5s
+				transport http {
+					response_header_timeout 300s
+				}
+			}
+		}
+	}
+
+	# TTS is handled by LiteLLM so its model name can be mapped to the local
+	# TTS server. Caddy injects the LiteLLM master key; clients never see it.
+	@speech path /v1/audio/speech
+	handle @speech {
+		route {
+			request_body {
+				max_size 1MB
+			}
+
+			basic_auth {
+				client-a {env.CLIENT_A_BCRYPT_HASH}
+				client-b {env.CLIENT_B_BCRYPT_HASH}
+			}
+
+			rate_limit {
+				zone speech_client {
+					key {http.auth.user.id}
+					events 30
+					window 1m
+				}
+				zone speech_daily {
+					key {http.auth.user.id}
+					events 1000
+					window 24h
+				}
+			}
+
+			reverse_proxy 127.0.0.1:4000 {
+				# Overwrite the incoming Basic header with the upstream master key.
+				# Do not also add `header_up -Authorization`; the delete wins here.
+				header_up Authorization "Bearer {env.LITELLM_MASTER_KEY}"
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				header_up -CF-Connecting-IP
+				health_uri /health/readiness
+				health_interval 30s
+				health_timeout 5s
+				transport http {
+					response_header_timeout 300s
+				}
+			}
+		}
+	}
+
+	# Chat and model discovery. Streaming is passed through immediately.
+	@llm path /v1/chat/completions /v1/models
+	handle @llm {
+		route {
+			request_body {
+				max_size 4MB
+			}
+
+			basic_auth {
+				client-a {env.CLIENT_A_BCRYPT_HASH}
+			}
+
+			rate_limit {
+				zone llm_client {
+					key {http.auth.user.id}
+					events 60
+					window 1m
+				}
+				zone llm_daily {
+					key {http.auth.user.id}
+					events 2000
+					window 24h
+				}
+			}
+
+			reverse_proxy 127.0.0.1:4000 {
+				# Overwrite the client's Basic header with the upstream master key.
+				header_up Authorization "Bearer {env.LITELLM_MASTER_KEY}"
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				header_up -CF-Connecting-IP
+				flush_interval -1
+				health_uri /health/readiness
+				health_interval 30s
+				health_timeout 5s
+				transport http {
+					response_header_timeout 600s
+				}
+			}
+		}
+	}
+
+	handle {
+		request_body {
+			max_size 1MB
+		}
+		respond "Not Found" 404
+	}
+}

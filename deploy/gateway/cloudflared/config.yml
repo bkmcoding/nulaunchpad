@@ -1,0 +1,28 @@
+# Replace both UUID placeholders with the tunnel UUID printed by
+# `cloudflared tunnel create`. The credentials file is mode 0600 and is never
+# committed.
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: /etc/cloudflared/00000000-0000-0000-0000-000000000000.json
+
+metrics: 127.0.0.1:20241
+loglevel: info
+
+ingress:
+  - hostname: gateway.example.com
+    service: http://127.0.0.1:18080
+    originRequest:
+      connectTimeout: 30s
+      httpHostHeader: gateway.example.com
+
+  # Separate public hostname for the isolated ComfyUI origin. It has its own
+  # Access application, Caddy Basic key, and loopback Caddy listener. Caddy
+  # runs as the comfyui service user and reaches ComfyUI over a private Unix
+  # socket; there is no TCP listener on 8188.
+  - hostname: comfy.example.com
+    service: http://127.0.0.1:18081
+    originRequest:
+      connectTimeout: 30s
+      httpHostHeader: comfy.example.com
+
+  # Anything not matched above is denied at the tunnel, not forwarded to Caddy.
+  - service: http_status:404

@@ -1,0 +1,34 @@
+{
+  "name": "NuLaunchpad ComfyUI",
+  "domain": "comfy.example.com",
+  "type": "self_hosted",
+  "session_duration": "8h",
+  "allowed_idps": [
+    "REPLACE_WITH_IDP_ID"
+  ],
+  "auto_redirect_to_identity": false,
+  "policies": [
+    {
+      "name": "ComfyUI humans",
+      "decision": "allow",
+      "include": [
+        {
+          "email": {
+            "email": "admin@example.com"
+          }
+        }
+      ]
+    },
+    {
+      "name": "comfyui service token",
+      "decision": "non_identity",
+      "include": [
+        {
+          "service_token": {
+            "token_id": "REPLACE_WITH_COMFYUI_TOKEN_ID"
+          }
+        }
+      ]
+    }
+  ]
+}

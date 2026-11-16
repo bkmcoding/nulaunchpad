@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.nulaunchpad.comfyui-prune</string>
+
+	<key>UserName</key>
+	<string>comfyui</string>
+	<key>GroupName</key>
+	<string>comfyui</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/nulaunchpad/comfyui/venv/bin/python</string>
+		<string>/opt/nulaunchpad/comfyui/bin/prune.py</string>
+		<string>--output-dir</string>
+		<string>/Users/comfyui/Library/Application Support/ComfyUI/output</string>
+		<string>--temp-dir</string>
+		<string>/Users/comfyui/Library/Application Support/ComfyUI/temp</string>
+		<string>--max-age-days</string>
+		<string>7</string>
+		<string>--max-output-gb</string>
+		<string>20</string>
+		<string>--temp-max-age-days</string>
+		<string>1</string>
+		<string>--max-temp-gb</string>
+		<string>2</string>
+	</array>
+
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/comfyui</string>
+		<key>PYTHONDONTWRITEBYTECODE</key>
+		<string>1</string>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+		<key>PATH</key>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+
+	<key>WorkingDirectory</key>
+	<string>/opt/nulaunchpad/comfyui</string>
+
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>3</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>Nice</key>
+	<integer>10</integer>
+
+	<key>StandardOutPath</key>
+	<string>/Users/comfyui/Library/Logs/ComfyUI/prune.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/comfyui/Library/Logs/ComfyUI/prune.err.log</string>
+</dict>
+</plist>

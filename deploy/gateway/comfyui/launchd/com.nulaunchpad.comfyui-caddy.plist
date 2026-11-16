@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.nulaunchpad.comfyui-caddy</string>
+
+	<key>UserName</key>
+	<string>comfyui</string>
+	<key>GroupName</key>
+	<string>comfyui</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/nulaunchpad/comfyui/bin/run-caddy.sh</string>
+	</array>
+
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/comfyui</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>COMFYUI_ENV_FILE</key>
+		<string>/Users/Shared/nulaunchpad/comfyui/comfyui.env</string>
+		<key>COMFYUI_CADDYFILE</key>
+		<string>/opt/nulaunchpad/comfyui/Caddyfile</string>
+	</dict>
+
+	<key>WorkingDirectory</key>
+	<string>/opt/nulaunchpad/comfyui</string>
+
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+
+	<key>StandardOutPath</key>
+	<string>/Users/comfyui/Library/Logs/ComfyUI/comfyui-caddy.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/comfyui/Library/Logs/ComfyUI/comfyui-caddy.err.log</string>
+</dict>
+</plist>

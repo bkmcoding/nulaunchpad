@@ -1,0 +1,146 @@
+{
+	# No admin endpoint: this listener is only the ComfyUI origin.
+	admin off
+	auto_https off
+
+	servers {
+		trusted_proxies static 127.0.0.1
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+# This Caddy process runs as the comfyui service user. It is the only process
+# besides ComfyUI and the queue guard that can open the 0600 Unix socket.
+:18081 {
+	bind 127.0.0.1
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>headers>CF-Access-Client-Secret delete
+				request>headers>Cf-Access-Jwt-Assertion delete
+			}
+		}
+	}
+
+	@comfy_host host comfy.example.com
+	handle @comfy_host {
+		basic_auth {
+			comfyui {env.COMFYUI_BCRYPT_HASH}
+		}
+
+		@comfy_upload path /upload/*
+		handle @comfy_upload {
+			request_body {
+				max_size 32MB
+			}
+
+			reverse_proxy unix//Users/Shared/nulaunchpad/comfyui/run/comfyui.sock {
+				header_up -Authorization
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				transport http {
+					response_header_timeout 600s
+				}
+			}
+		}
+
+		@comfy_prompt path /prompt
+		handle @comfy_prompt {
+			request_body {
+				max_size 4MB
+			}
+
+			# The guard holds its admission lock while it checks /queue and
+			# forwards /prompt upstream. Caddy must not bypass it, and the
+			# guard's mode-0600 socket keeps ordinary local accounts out.
+			reverse_proxy unix//Users/Shared/nulaunchpad/comfyui/run/queue-guard.sock {
+				header_up -Authorization
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				transport http {
+					response_header_timeout 600s
+				}
+			}
+		}
+
+		@comfy_ws path /ws
+		handle @comfy_ws {
+			reverse_proxy unix//Users/Shared/nulaunchpad/comfyui/run/comfyui.sock {
+				header_up -Authorization
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				flush_interval -1
+				transport http {
+					dial_timeout 5s
+					response_header_timeout 30s
+					read_timeout 0
+					write_timeout 0
+				}
+			}
+		}
+
+		# Compatibility alias for clients that still use the old /comfy
+		# prefix. Strip only the prefix; the query string is preserved.
+		@comfy_ws_prefixed path /comfy/ws
+		handle @comfy_ws_prefixed {
+			uri strip_prefix /comfy
+			reverse_proxy unix//Users/Shared/nulaunchpad/comfyui/run/comfyui.sock {
+				header_up -Authorization
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				flush_interval -1
+				transport http {
+					dial_timeout 5s
+					response_header_timeout 30s
+					read_timeout 0
+					write_timeout 0
+				}
+			}
+		}
+
+		# Native REST paths other than prompt/upload, including /view,
+		# /queue, /history, /interrupt, and /system_stats.
+		handle {
+			request_body {
+				max_size 8MB
+			}
+
+			reverse_proxy unix//Users/Shared/nulaunchpad/comfyui/run/comfyui.sock {
+				header_up -Authorization
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				flush_interval -1
+				transport http {
+					response_header_timeout 600s
+				}
+			}
+		}
+	}
+
+	handle {
+		respond "Not Found" 404
+	}
+}

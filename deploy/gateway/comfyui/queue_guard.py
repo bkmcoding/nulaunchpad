@@ -316,6 +316,10 @@ class QueueGuardUnixServer(socketserver.ThreadingUnixStreamServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    # Python 3.12 defaults TCPServer.request_queue_size to 5. Concurrent prompt
+    # submissions can fill that backlog before the accept loop catches up, so
+    # give the guard room to accept a realistic burst.
+    request_queue_size = 128
 
     def __init__(
         self,

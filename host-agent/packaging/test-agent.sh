@@ -186,6 +186,23 @@ HOME="$TEST_HOME" "$ROOT/packaging/install-agent.sh" \
     --config "$TEST_ROOT/config.toml" \
     --label "$LABEL"
 
+printf 'Checking the installer refuses the installed config as its source...\n'
+if HOME="$TEST_HOME" "$ROOT/packaging/install-agent.sh" \
+    --binary "$TEST_ROOT/nulaunchpad-agent" \
+    --config "$AGENT_HOME/config.toml" \
+    --label "$LABEL" >"$TEST_ROOT/reject.log" 2>&1; then
+    printf 'test-agent.sh: installer accepted the installed config as its source\n' >&2
+    exit 1
+fi
+if ! grep -q 'installed config' "$TEST_ROOT/reject.log"; then
+    printf 'test-agent.sh: installer did not explain the installed-config rejection\n' >&2
+    exit 1
+fi
+if ! launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    printf 'test-agent.sh: rejected reinstall stopped the running agent\n' >&2
+    exit 1
+fi
+
 [ -x "$AGENT_HOME/bin/nulaunchpad-agent" ] || {
     printf 'test-agent.sh: installed agent binary is not executable\n' >&2
     exit 1

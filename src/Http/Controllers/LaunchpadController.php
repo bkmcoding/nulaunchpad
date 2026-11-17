@@ -139,7 +139,7 @@ class LaunchpadController
         ]);
     }
 
-    public function health(HealthChecker $checker, ?ExtensionSettingsRegistry $settings = null): JsonResponse
+    public function health(HealthChecker $checker, ExtensionSettingsRegistry $settings): JsonResponse
     {
         $services = LaunchpadService::query()
             ->visible()
@@ -155,9 +155,7 @@ class LaunchpadController
             ->orderBy('sort_order')
             ->orderBy('id')
             ->get();
-        $agentHealth = $settings === null
-            ? ['health' => [], 'checked_at' => now()->toAtomString()]
-            : $this->agentHealth($settings, $agentServices);
+        $agentHealth = $this->agentHealth($settings, $agentServices);
 
         $lock = Cache::lock(
             self::HEALTH_REFRESH_LOCK_KEY,

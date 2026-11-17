@@ -1,10 +1,20 @@
 import type { SdkServer, SdkServerResources } from '@pterodactyl/sdk';
 
 export type ServiceKind = 'link' | 'pterodactyl' | 'agent';
+export type ApiAuthMode = 'none' | 'cloudflare_access_caddy_basic';
 export type AgentServiceState = 'running' | 'starting' | 'stopping' | 'stopped' | 'unknown' | 'error';
 export type AgentActionType = 'start' | 'stop';
 export type AgentOperationState = 'requested' | 'accepted' | 'succeeded' | 'failed' | 'noop' | 'unknown';
-export type HealthState = 'up' | 'degraded' | 'down' | 'unknown';
+export type AgentControlUnavailableReason =
+    | 'root_admin_required'
+    | 'control_disabled'
+    | 'not_mapped'
+    | 'service_not_found'
+    | 'agent_unavailable'
+    | 'not_launchd'
+    | 'service_hidden'
+    | 'actions_not_advertised';
+export type HealthState = 'up' | 'degraded' | 'down' | 'unknown' | 'unavailable' | 'error';
 export type ServerState =
     | 'running'
     | 'starting'
@@ -24,6 +34,9 @@ export interface LaunchpadService {
     label: string;
     kind: ServiceKind;
     url: string | null;
+    api_base_url?: string | null;
+    api_auth_mode?: ApiAuthMode | null;
+    agent_service_id?: string | null;
     server_uuid: string | null;
     icon: string | null;
     group_label: string | null;
@@ -33,6 +46,7 @@ export interface LaunchpadService {
     agent_state?: AgentServiceState | null;
     agent_actions?: string[];
     can_control?: boolean;
+    control_unavailable_reason?: AgentControlUnavailableReason | null;
     agent_operation?: AgentOperation | null;
 }
 
@@ -93,6 +107,8 @@ export interface AdminService extends LaunchpadService {
     health_url: string | null;
     health_expected_status: number | null;
     agent_service_id?: string | null;
+    api_key_set?: boolean;
+    api_key_masked?: string | null;
 }
 
 export interface AdminCatalog {
@@ -103,6 +119,10 @@ export interface ServiceInput {
     label: string;
     kind: ServiceKind;
     url: string;
+    api_base_url: string;
+    api_auth_mode: ApiAuthMode;
+    api_key: string;
+    clear_api_key: boolean;
     server_uuid: string;
     icon: string;
     group_label: string;
@@ -118,6 +138,10 @@ export interface AdminServicePayload {
     label: string;
     kind: ServiceKind;
     url: string | null;
+    api_base_url: string | null;
+    api_auth_mode: ApiAuthMode;
+    api_key: string | null;
+    clear_api_key: boolean;
     server_uuid: string | null;
     icon: string | null;
     group_label: string | null;
@@ -148,6 +172,44 @@ export interface AgentDiscoveryResponse {
         capabilities: string[];
     };
     services: AgentDiscoveredService[];
+}
+
+export interface AgentRuntimeService {
+    id: number;
+    health_enabled: boolean;
+    last_health: HealthResult | null;
+    agent_state: AgentServiceState;
+    agent_actions: string[];
+    can_control: boolean;
+    control_unavailable_reason: AgentControlUnavailableReason | null;
+    agent_operation: AgentOperation | null;
+}
+
+export interface AgentRuntimeResponse {
+    host: {
+        available: boolean;
+        enabled: boolean;
+        api_version: string | null;
+        agent_version: string | null;
+        hostname: string | null;
+        message: string | null;
+        checked_at: string;
+    };
+    services: AgentRuntimeService[];
+}
+
+export type LiteLlmGatewayState = 'up' | 'degraded' | 'down' | 'unknown';
+
+export interface LiteLlmDetailsResponse {
+    checked_at: string;
+    gateway: {
+        state: LiteLlmGatewayState;
+        http_status: number | null;
+        latency_ms: number | null;
+        message: string | null;
+    };
+    models: string[];
+    admin_url: string | null;
 }
 
 export type ResourcesByUuid = Record<string, SdkServerResources | undefined>;

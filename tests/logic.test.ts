@@ -4,6 +4,7 @@ import {
     agentStateTone,
     agentActionDisabledReason,
     agentOperationActive,
+    agentOperationBadgeLabel,
     agentOperationLabel,
     canPower,
     completeHealthResults,
@@ -186,6 +187,37 @@ describe('catalog filtering', () => {
         }, 'start')).toBe('A control request is already in progress.');
         expect(agentOperationActive({ state: 'accepted' } as never)).toBe(true);
         expect(agentOperationLabel({ action: 'start', state: 'succeeded' } as never)).toBe('Started');
+    });
+
+    it('labels terminal operations as historical and hides contradictory ones', () => {
+        expect(agentOperationBadgeLabel(
+            { action: 'start', state: 'accepted' } as never,
+            'running'
+        )).toBe('Starting…');
+        expect(agentOperationBadgeLabel(
+            { action: 'start', state: 'succeeded' } as never,
+            'running'
+        )).toBe('Last action: Started');
+        expect(agentOperationBadgeLabel(
+            { action: 'start', state: 'succeeded' } as never,
+            'stopped'
+        )).toBeNull();
+        expect(agentOperationBadgeLabel(
+            { action: 'stop', state: 'succeeded' } as never,
+            'running'
+        )).toBeNull();
+        expect(agentOperationBadgeLabel(
+            { action: 'stop', state: 'succeeded' } as never,
+            'stopped'
+        )).toBe('Last action: Stopped');
+        expect(agentOperationBadgeLabel(
+            { action: 'stop', state: 'failed' } as never,
+            'running'
+        )).toBe('Last action: Stop failed');
+        expect(agentOperationBadgeLabel(
+            { action: 'start', state: 'unknown' } as never,
+            'running'
+        )).toBe('Last action: Outcome unknown');
     });
 
     it('orders by sort order then label and groups missing labels under Services', () => {

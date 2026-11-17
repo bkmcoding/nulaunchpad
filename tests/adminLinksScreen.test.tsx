@@ -476,6 +476,87 @@ describe('AdminLinksScreen', () => {
         expect(refreshAdminServiceHealth).toHaveBeenCalledWith(8);
     });
 
+    it('labels a terminal operation that agrees with the current state as the last action', async () => {
+        vi.mocked(getAdminServices).mockResolvedValue({ services: [agentService] });
+        vi.mocked(getAgentRuntime).mockResolvedValue({
+            host: {
+                available: true,
+                enabled: true,
+                api_version: '1.1',
+                agent_version: '0.1.0',
+                hostname: 'mac-mini',
+                message: null,
+                checked_at: '2026-11-15T00:00:00Z',
+            },
+            services: [{
+                id: 8,
+                health_enabled: true,
+                last_health: null,
+                agent_state: 'running',
+                agent_actions: ['health', 'start', 'stop'],
+                can_control: true,
+                control_unavailable_reason: null,
+                agent_operation: {
+                    id: 'operation-1',
+                    service_id: 8,
+                    action: 'start',
+                    state: 'succeeded',
+                    error_code: null,
+                    message: null,
+                    created_at: '2026-11-15T00:00:00Z',
+                    finished_at: '2026-11-15T00:01:00Z',
+                    acknowledged_at: null,
+                    can_acknowledge: false,
+                },
+            }],
+        });
+        renderScreen();
+
+        expect(await screen.findByText('Running')).toBeInTheDocument();
+        expect(await screen.findByText('Last action: Started')).toBeInTheDocument();
+    });
+
+    it('hides a terminal operation that conflicts with the current agent state', async () => {
+        vi.mocked(getAdminServices).mockResolvedValue({ services: [agentService] });
+        vi.mocked(getAgentRuntime).mockResolvedValue({
+            host: {
+                available: true,
+                enabled: true,
+                api_version: '1.1',
+                agent_version: '0.1.0',
+                hostname: 'mac-mini',
+                message: null,
+                checked_at: '2026-11-15T00:00:00Z',
+            },
+            services: [{
+                id: 8,
+                health_enabled: true,
+                last_health: null,
+                agent_state: 'running',
+                agent_actions: ['health', 'start', 'stop'],
+                can_control: true,
+                control_unavailable_reason: null,
+                agent_operation: {
+                    id: 'operation-1',
+                    service_id: 8,
+                    action: 'stop',
+                    state: 'succeeded',
+                    error_code: null,
+                    message: null,
+                    created_at: '2026-11-15T00:00:00Z',
+                    finished_at: '2026-11-15T00:01:00Z',
+                    acknowledged_at: null,
+                    can_acknowledge: false,
+                },
+            }],
+        });
+        renderScreen();
+
+        expect(await screen.findByText('Running')).toBeInTheDocument();
+        expect(screen.queryByText('Stopped')).not.toBeInTheDocument();
+        expect(screen.queryByText('Last action: Stopped')).not.toBeInTheDocument();
+    });
+
     it('shows disabled start and dispatches a confirmed stop from admin details', async () => {
         const user = userEvent.setup();
         vi.mocked(getAdminServices).mockResolvedValue({ services: [agentService] });

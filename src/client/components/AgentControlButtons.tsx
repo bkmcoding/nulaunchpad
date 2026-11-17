@@ -159,29 +159,31 @@ export function AgentControlButtons({ service }: { service: LaunchpadService }) 
                 <p className="nlp:text-xs nlp:text-muted-foreground">{hint}</p>
             )}
 
-            <Dialog
-                open={pendingAction !== null}
-                onClose={() => setPendingAction(null)}
-                title={pendingAction === 'start' ? 'Start this LaunchAgent?' : 'Stop this LaunchAgent?'}
-                description={
-                    pendingAction === 'start'
-                        ? 'The host agent will bootstrap or kickstart the configured LaunchAgent. The service is not reported as started until it reaches the running state.'
-                        : 'The host agent will unload the configured LaunchAgent. Processes that need more than the plist ExitTimeOut may leave the outcome unknown.'
-                }
-            >
-                <Dialog.Footer>
-                    <Button isSecondary disabled={control.isPending} onClick={() => setPendingAction(null)}>
-                        Cancel
-                    </Button>
-                    <Button
-                        color={pendingAction === 'start' ? 'green' : 'red'}
-                        isLoading={control.isPending}
-                        onClick={confirm}
-                    >
-                        {pendingAction === 'start' ? 'Start service' : 'Stop service'}
-                    </Button>
-                </Dialog.Footer>
-            </Dialog>
+            {pendingAction !== null && (
+                <Dialog
+                    open
+                    onClose={() => setPendingAction(null)}
+                    title={pendingAction === 'start' ? 'Start this LaunchAgent?' : 'Stop this LaunchAgent?'}
+                    description={
+                        pendingAction === 'start'
+                            ? 'The host agent will bootstrap or kickstart the configured LaunchAgent. The service is not reported as started until it reaches the running state.'
+                            : 'The host agent will unload the configured LaunchAgent. Processes that need more than the plist ExitTimeOut may leave the outcome unknown.'
+                    }
+                >
+                    <Dialog.Footer>
+                        <Button isSecondary disabled={control.isPending} onClick={() => setPendingAction(null)}>
+                            Cancel
+                        </Button>
+                        <Button
+                            color={pendingAction === 'start' ? 'green' : 'red'}
+                            isLoading={control.isPending}
+                            onClick={confirm}
+                        >
+                            {pendingAction === 'start' ? 'Start service' : 'Stop service'}
+                        </Button>
+                    </Dialog.Footer>
+                </Dialog>
+            )}
         </div>
     );
 }

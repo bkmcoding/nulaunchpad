@@ -350,6 +350,8 @@ final class AgentControlService
 
         $query->update($values + ['updated_at' => $now]);
         $row->refresh();
+
+        (new AgentSnapshotService())->forget();
     }
 
     private function markFailure(AgentAction $row, ?string $claimToken, AgentException $exception): void
@@ -378,6 +380,8 @@ final class AgentControlService
             'claim_token' => null,
             'claim_expires_at' => null,
         ])->save();
+
+        (new AgentSnapshotService())->forget();
 
         return $row->refresh();
     }

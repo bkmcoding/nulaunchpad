@@ -72,6 +72,11 @@ class AgentSnapshotService
         }
     }
 
+    public function forget(): void
+    {
+        Cache::forget(self::CACHE_KEY);
+    }
+
     /**
      * @return array{
      *     available: false,

@@ -372,6 +372,36 @@ export function agentOperationLabel(operation: AgentOperation | null | undefined
     }[operation.state];
 }
 
+export function agentOperationBadgeLabel(
+    operation: AgentOperation | null | undefined,
+    agentState: AgentServiceState | null | undefined
+): string | null {
+    if (!operation) {
+        return null;
+    }
+
+    const label = agentOperationLabel(operation);
+    if (!label) {
+        return null;
+    }
+
+    if (agentOperationActive(operation)) {
+        return label;
+    }
+
+    if (operation.state === 'succeeded' || operation.state === 'noop') {
+        const starting = operation.action === 'start';
+        const running = agentState === 'running' || agentState === 'starting';
+        const stopped = agentState === 'stopped' || agentState === 'stopping';
+
+        if ((starting && stopped) || (!starting && running)) {
+            return null;
+        }
+    }
+
+    return `Last action: ${label}`;
+}
+
 export function agentOperationTone(operation: AgentOperation | null | undefined): Tone {
     if (!operation) {
         return 'neutral';

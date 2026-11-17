@@ -7,7 +7,7 @@
     "engines": {
         "node": ">=24"
     },
-    "author": "Michael Hannan <116211644+bkmcoding@users.noreply.github.com>",
+    "author": "bkmcoding",
     "license": "MIT",
     "scripts": {
         "build": "vite build",

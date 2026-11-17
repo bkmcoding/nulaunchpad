@@ -349,7 +349,8 @@ namespace {
         $response = (new \NuLaunchpad\Http\Controllers\LaunchpadController())->health(
             new \NuLaunchpad\Services\HealthChecker(
                 new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry()
-            )
+            ),
+            new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry()
         );
         $health = $response->getData(true)['health'] ?? null;
 
@@ -400,14 +401,14 @@ namespace {
             new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry()
         );
 
-        $first = $controller->health($checker)->getData(true)['health'];
+        $first = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true)['health'];
         assertSame('unknown', $first[51]['state']);
 
-        $second = $controller->health($checker)->getData(true)['health'];
+        $second = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true)['health'];
         assertSame($cached[51], $second[51]);
         assertSame('unknown', $second[50]['state']);
 
-        $third = $controller->health($checker)->getData(true)['health'];
+        $third = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true)['health'];
         assertSame($cached[50], $third[50]);
         assertSame($cached[51], $third[51]);
         assertSame(range(1, 51), array_keys($third));
@@ -449,7 +450,7 @@ namespace {
             \Illuminate\Support\Facades\Cache::$values['nulaunchpad:health:cursor'] = 50;
         };
 
-        $health = $controller->health($checker)->getData(true)['health'];
+        $health = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true)['health'];
 
         assertSame($cached, $health[51]);
         assertSame('unknown', $health[50]['state']);
@@ -486,7 +487,7 @@ namespace {
             new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry()
         );
 
-        $first = $controller->health($checker)->getData(true);
+        $first = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true);
 
         // Change a per-target cache entry; a stale response must still come
         // from the last probe snapshot, not a new probe or the changed cache.
@@ -501,7 +502,7 @@ namespace {
         $lock = \Illuminate\Support\Facades\Cache::lock('nulaunchpad:health:refresh-lock', 30);
         assertSame(true, $lock->get());
 
-        $stale = $controller->health($checker)->getData(true);
+        $stale = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true);
 
         assertSame($first['checked_at'], $stale['checked_at']);
 
@@ -551,8 +552,8 @@ namespace {
             new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry()
         );
 
-        $controller->health($checker);
-        $second = $controller->health($checker)->getData(true);
+        $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry());
+        $second = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true);
         $snapshot = \Illuminate\Support\Facades\Cache::$values['nulaunchpad:health:snapshot'];
 
         // The second batch checks 51 and 1-49. Its cap result for 50 is a
@@ -564,7 +565,7 @@ namespace {
         $lock = \Illuminate\Support\Facades\Cache::lock('nulaunchpad:health:refresh-lock', 30);
         assertSame(true, $lock->get());
 
-        $stale = $controller->health($checker)->getData(true);
+        $stale = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true);
 
         assertSame(range(1, 51), array_keys($stale['health']));
         assertSame($second['checked_at'], $stale['checked_at']);
@@ -648,7 +649,7 @@ namespace {
         $lock = \Illuminate\Support\Facades\Cache::lock('nulaunchpad:health:refresh-lock', 30);
         assertSame(true, $lock->get());
 
-        $health = $controller->health($checker)->getData(true)['health'];
+        $health = $controller->health($checker, new \Pterodactyl\Services\Extensions\ExtensionSettingsRegistry())->getData(true)['health'];
 
         assertSame(range(1, 51), array_keys($health));
 

@@ -4,7 +4,7 @@
     "name": "NuLaunchpad",
     "version": "1.0.0",
     "description": "A read-mostly home-lab launchpad with service links, health checks, and permission-aware Pterodactyl power controls.",
-    "author": "Michael Hannan <116211644+bkmcoding@users.noreply.github.com>",
+    "author": "bkmcoding",
     "license": "MIT",
     "icon": "rocket",
     "requires": {

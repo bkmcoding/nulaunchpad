@@ -9,6 +9,7 @@ export function ServiceForm({
     servers,
     agentServices,
     agentDiscoveryError,
+    apiKeyMasked,
     errors,
     pending,
     editing,
@@ -20,6 +21,7 @@ export function ServiceForm({
     servers: SdkServer[];
     agentServices: AgentDiscoveredService[];
     agentDiscoveryError?: string;
+    apiKeyMasked?: string | null;
     errors: string[];
     pending: boolean;
     editing: boolean;
@@ -30,6 +32,7 @@ export function ServiceForm({
     const patch = (changes: Partial<ServiceInput>) => onChange({ ...value, ...changes });
     const link = value.kind === 'link';
     const agent = value.kind === 'agent';
+    const pterodactyl = value.kind === 'pterodactyl';
     const serverOptions = servers.map((server) => ({
         value: server.attributes.uuid,
         label: `${server.attributes.name} (${server.attributes.identifier})`,
@@ -143,6 +146,86 @@ export function ServiceForm({
                                 onChange={(next) => patch({ server_uuid: String(next) })}
                             />
                         </Field>
+                    )}
+
+                    {!pterodactyl && (
+                        <>
+                            <div className="nlp:sm:col-span-2">
+                                <Field
+                                    label="Application API base URL"
+                                    htmlFor="nlp-api-base-url"
+                                    hint="Optional public OpenAI-compatible base URL, such as a LiteLLM endpoint. Do not put credentials or a query string in the URL. API keys are stored separately in the encrypted vault below."
+                                >
+                                    <Input
+                                        id="nlp-api-base-url"
+                                        type="url"
+                                        value={value.api_base_url}
+                                        maxLength={2048}
+                                        placeholder="https://llm.example.com/v1"
+                                        onChange={(event) => patch({ api_base_url: event.target.value })}
+                                    />
+                                </Field>
+                            </div>
+
+                            <div className="nlp:sm:col-span-2">
+                                <Field
+                                    label="API authentication"
+                                    htmlFor="nlp-api-auth-mode"
+                                    hint="Controls the copy-ready handoff examples in Details. Choose Cloudflare Access + Caddy Basic only when this endpoint uses both layers; otherwise use endpoint-specific guidance."
+                                >
+                                    <Select
+                                        id="nlp-api-auth-mode"
+                                        value={value.api_auth_mode}
+                                        options={[
+                                            { value: 'none', label: 'Endpoint-specific / generic' },
+                                            { value: 'cloudflare_access_caddy_basic', label: 'Cloudflare Access + Caddy Basic' },
+                                        ]}
+                                        onChange={(next) => patch({
+                                            api_auth_mode: next === 'cloudflare_access_caddy_basic'
+                                                ? 'cloudflare_access_caddy_basic'
+                                                : 'none',
+                                        })}
+                                    />
+                                </Field>
+                            </div>
+
+                            <div className="nlp:sm:col-span-2">
+                                <Field
+                                    label="API key"
+                                    htmlFor="nlp-api-key"
+                                    hint={editing && apiKeyMasked
+                                        ? `A key is stored as ${apiKeyMasked}. Leave this blank to keep it, or enter a new key to replace it. Keys are encrypted at rest and are never returned after saving.`
+                                        : 'Optional. The key is encrypted at rest and is never returned after saving.'}
+                                >
+                                    <Input
+                                        id="nlp-api-key"
+                                        type="password"
+                                        autoComplete="new-password"
+                                        value={value.api_key}
+                                        maxLength={4096}
+                                        placeholder={editing && apiKeyMasked ? 'Leave blank to keep the stored key' : 'Optional API key'}
+                                        onChange={(event) => patch({
+                                            api_key: event.target.value,
+                                            clear_api_key: false,
+                                        })}
+                                    />
+                                </Field>
+                            </div>
+
+                            {editing && apiKeyMasked && (
+                                <div className="nlp:sm:col-span-2">
+                                    <Switch
+                                        checked={value.clear_api_key}
+                                        onChange={(checked) => patch({
+                                            clear_api_key: checked,
+                                            ...(checked ? { api_key: '' } : {}),
+                                        })}
+                                        label="Remove stored API key"
+                                        description="Deletes the encrypted key from this service. Stored key values are never sent back to the browser."
+                                    />
+                                </div>
+                            )}
+                        </>
                     )}
 
                     <Field label="Group" htmlFor="nlp-group" hint="Services with the same group share a section.">

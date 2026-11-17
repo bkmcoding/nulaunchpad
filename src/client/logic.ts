@@ -2,11 +2,13 @@ import type { SdkServer, SdkServerResources } from '@pterodactyl/sdk';
 import type {
     AdminService,
     AdminServicePayload,
+    ApiAuthMode,
     HealthResult,
     HealthState,
     LaunchpadService,
     ServerState,
     ServiceInput,
+    AgentControlUnavailableReason,
     AgentServiceState,
     AgentActionType,
     AgentOperation,
@@ -136,6 +138,8 @@ export function healthLabel(state: HealthState): string {
         degraded: 'Degraded',
         down: 'Down',
         unknown: 'Unknown',
+        unavailable: 'Unavailable',
+        error: 'Error',
     }[state];
 }
 
@@ -145,6 +149,8 @@ export function healthTone(state: HealthState): Tone {
         degraded: 'warning',
         down: 'danger',
         unknown: 'neutral',
+        unavailable: 'neutral',
+        error: 'danger',
     };
 
     return tones[state];
@@ -158,7 +164,11 @@ export function healthSummary(health: HealthResult[]): {
 } {
     return health.reduce(
         (summary, result) => {
-            summary[result.state] += 1;
+            const bucket = result.state === 'unavailable' || result.state === 'error'
+                ? 'unknown'
+                : result.state;
+            summary[bucket] += 1;
+
             return summary;
         },
         { up: 0, degraded: 0, down: 0, unknown: 0 }
@@ -168,7 +178,15 @@ export function healthSummary(health: HealthResult[]): {
 export function completeHealthResults(
     results: Record<string, HealthResult>,
     healthIds: number[],
-    options: { loading: boolean; error: boolean; checkedAt: string }
+    options: {
+        loading: boolean;
+        error: boolean;
+        checkedAt: string;
+        errorMessage?: string;
+        missingMessage?: string;
+        errorState?: HealthState;
+        missingState?: HealthState;
+    }
 ): Record<string, HealthResult> {
     if (options.loading) {
         return results;
@@ -184,13 +202,15 @@ export function completeHealthResults(
         }
 
         completed[key] = {
-            state: 'unknown',
+            state: options.error
+                ? options.errorState ?? 'unknown'
+                : options.missingState ?? 'unknown',
             http_status: null,
             latency_ms: null,
             checked_at: options.checkedAt,
             message: options.error
-                ? 'Health checks could not be refreshed.'
-                : 'This service was not checked.',
+                ? options.errorMessage ?? 'Health checks could not be refreshed.'
+                : options.missingMessage ?? 'This service was not checked.',
         };
     }
 
@@ -263,28 +283,77 @@ export function agentOperationActive(operation: AgentOperation | null | undefine
     return operation?.state === 'requested' || operation?.state === 'accepted';
 }
 
-export function canControlAgent(
+export function agentControlUnavailableLabel(
+    reason: AgentControlUnavailableReason | null | undefined
+): string {
+    if (!reason) {
+        return 'Read-only host agent';
+    }
+
+    return {
+        root_admin_required: 'Root administrator access is required.',
+        control_disabled: 'Host agent control is disabled in Panel settings.',
+        not_mapped: 'This service is not mapped to a host agent service.',
+        service_not_found: 'This mapping is not advertised by the host agent.',
+        agent_unavailable: 'The host agent is unavailable.',
+        not_launchd: 'Only launchd services can be controlled.',
+        service_hidden: 'This service is hidden from the Launchpad.',
+        actions_not_advertised: 'The host agent does not advertise start or stop for this service.',
+    }[reason];
+}
+
+export function agentActionDisabledReason(
     service: LaunchpadService,
     action: AgentActionType,
     operation: AgentOperation | null | undefined = service.agent_operation
-): boolean {
-    if (!service.can_control || !service.agent_actions?.includes(action)) {
-        return false;
+): string | null {
+    if (!service.can_control) {
+        return agentControlUnavailableLabel(service.control_unavailable_reason);
+    }
+
+    if (!service.agent_actions?.includes(action)) {
+        return `The host agent does not advertise ${action === 'start' ? 'start' : 'stop'} for this service.`;
     }
 
     if (agentOperationActive(operation)) {
-        return false;
+        return 'A control request is already in progress.';
     }
 
     if (operation?.state === 'unknown' && !operation.acknowledged_at) {
-        return false;
+        return 'Acknowledge the unresolved outcome before another action.';
     }
 
     if (action === 'start') {
-        return service.agent_state === 'stopped' || service.agent_state === 'error';
+        if (service.agent_state === 'running') {
+            return 'Already running.';
+        }
+        if (service.agent_state === 'starting') {
+            return 'The service is already starting.';
+        }
+        if (service.agent_state === 'stopping') {
+            return 'Wait for the service to stop.';
+        }
+        if (service.agent_state === 'unknown') {
+            return 'Wait until the host agent reports a known service state.';
+        }
+
+        return null;
     }
 
-    return service.agent_state === 'running' || service.agent_state === 'error';
+    if (service.agent_state === 'stopped') {
+        return 'Already stopped.';
+    }
+    if (service.agent_state === 'stopping') {
+        return 'The service is already stopping.';
+    }
+    if (service.agent_state === 'starting') {
+        return 'Wait for the service to start.';
+    }
+    if (service.agent_state === 'unknown') {
+        return 'Wait until the host agent reports a known service state.';
+    }
+
+    return null;
 }
 
 export function agentOperationLabel(operation: AgentOperation | null | undefined): string | null {
@@ -340,6 +409,10 @@ export function emptyServiceInput(): ServiceInput {
         label: '',
         kind: 'link',
         url: '',
+        api_base_url: '',
+        api_auth_mode: 'none',
+        api_key: '',
+        clear_api_key: false,
         server_uuid: '',
         icon: '',
         group_label: '',
@@ -357,6 +430,10 @@ export function serviceInput(service: AdminService): ServiceInput {
         label: service.label,
         kind: service.kind,
         url: service.url ?? '',
+        api_base_url: service.api_base_url ?? '',
+        api_auth_mode: service.api_auth_mode ?? 'none',
+        api_key: '',
+        clear_api_key: false,
         server_uuid: service.server_uuid ?? '',
         icon: service.icon ?? '',
         group_label: service.group_label ?? '',
@@ -392,6 +469,12 @@ export function validateServiceInput(input: ServiceInput): string[] {
         errors.push('The host agent service ID is invalid.');
     }
 
+    if (input.kind !== 'pterodactyl'
+        && input.api_base_url.trim() !== ''
+        && !isApplicationBaseUrl(input.api_base_url)) {
+        errors.push('The application API base URL must be HTTP(S) without credentials, a query string, or a fragment.');
+    }
+
     if (input.kind === 'link' && input.health_url.trim() !== '' && !isHttpUrl(input.health_url)) {
         errors.push('The health URL must use HTTP or HTTPS.');
     }
@@ -401,6 +484,10 @@ export function validateServiceInput(input: ServiceInput): string[] {
         if (!Number.isInteger(status) || status < 100 || status > 599) {
             errors.push('The expected HTTP status must be between 100 and 599.');
         }
+    }
+
+    if (input.api_key.length > 4096) {
+        errors.push('The API key must be 4096 characters or fewer.');
     }
 
     if (input.sort_order.trim() === '' || !Number.isInteger(Number(input.sort_order)) || Number(input.sort_order) < 0) {
@@ -419,6 +506,10 @@ export function toAdminPayload(input: ServiceInput): AdminServicePayload {
         label: input.label.trim(),
         kind,
         url: link ? input.url.trim() : null,
+        api_base_url: kind === 'pterodactyl' ? null : nullable(input.api_base_url),
+        api_auth_mode: kind === 'pterodactyl' ? 'none' : input.api_auth_mode,
+        api_key: kind === 'pterodactyl' || input.api_key === '' ? null : input.api_key,
+        clear_api_key: kind === 'pterodactyl' ? false : input.clear_api_key,
         server_uuid: kind === 'pterodactyl' ? input.server_uuid.trim() : null,
         icon: nullable(input.icon),
         group_label: nullable(input.group_label),
@@ -444,6 +535,77 @@ export function isHttpUrl(value: string): boolean {
     } catch {
         return false;
     }
+}
+
+export function isApplicationBaseUrl(value: string): boolean {
+    if (!isHttpUrl(value)) {
+        return false;
+    }
+
+    const url = new URL(value.trim());
+
+    return url.username === ''
+        && url.password === ''
+        && url.search === ''
+        && url.hash === '';
+}
+
+/**
+ * Keep only the parts of a URL that are safe to show in a read-only view.
+ * The original URL is still used for explicit user actions, but credentials,
+ * query parameters, and fragments are never rendered here.
+ */
+export function safeDisplayUrl(value: string | null | undefined): string | null {
+    if (!value || !isHttpUrl(value)) {
+        return null;
+    }
+
+    const url = new URL(value.trim());
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+
+    return `${url.origin}${url.pathname}`;
+}
+
+/**
+ * Normalize an OpenAI-compatible base URL to exactly one /v1 suffix.
+ */
+export function normalizeApiBaseUrl(value: string | null | undefined): string | null {
+    if (!value || !isApplicationBaseUrl(value)) {
+        return null;
+    }
+
+    const url = new URL(value.trim());
+    const path = url.pathname.replace(/\/+$/, '');
+    const basePath = path === '' || path === '/' ? '/v1' : /\/v1$/i.test(path) ? path : `${path}/v1`;
+
+    return `${url.origin}${basePath}`;
+}
+
+export interface LiteLlmEndpoints {
+    base: string;
+    models: string;
+    chatCompletions: string;
+}
+
+export function litellmEndpoints(value: string | null | undefined): LiteLlmEndpoints | null {
+    const base = normalizeApiBaseUrl(value);
+
+    if (base === null) {
+        return null;
+    }
+
+    return {
+        base,
+        models: `${base}/models`,
+        chatCompletions: `${base}/chat/completions`,
+    };
+}
+
+export function usesCloudflareAccessBasicAuth(mode: ApiAuthMode | null | undefined): boolean {
+    return mode === 'cloudflare_access_caddy_basic';
 }
 
 function nullable(value: string): string | null {

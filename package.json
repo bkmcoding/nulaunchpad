@@ -19,7 +19,7 @@
         "test:agent": "sh host-agent/packaging/test-agent.sh",
         "test:go": "cd host-agent && go test ./... && go vet ./...",
         "package:agent": "sh host-agent/packaging/build-agent.sh",
-        "test:php": "php tests/php/agent_hmac_vectors.php && php tests/php/agent_signer_test.php && php tests/php/agent_client_test.php && php tests/php/agent_operation_test.php && php tests/php/agent_health_test.php && php tests/php/policy.php && php tests/php/controller_health_integration.php && php tests/php/api_key_vault_test.php && php tests/php/admin_agent_runtime_test.php && php tests/php/litellm_test.php",
+        "test:php": "php tests/php/agent_hmac_vectors.php && php tests/php/agent_signer_test.php && php tests/php/agent_client_test.php && php tests/php/agent_operation_test.php && php tests/php/agent_health_test.php && php tests/php/policy.php && php tests/php/controller_health_integration.php && php tests/php/api_key_vault_test.php && php tests/php/admin_agent_runtime_test.php && php tests/php/agent_control_cache_test.php && php tests/php/litellm_test.php",
         "test:litellm:smoke": "bash scripts/litellm-smoke.sh",
         "check": "npm run typecheck && npm test && npm run test:docs && npm run test:gateway && npm run build",
         "check:all": "npm run check && npm run test:php && npm run test:go",

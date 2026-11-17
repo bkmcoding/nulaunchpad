@@ -2,27 +2,40 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     Alert,
+    Badge,
     Button,
     Card,
     Dialog,
     PageContentBlock,
     PageHeading,
     Spinner,
+    useCurrentUser,
     httpErrorToHuman,
     toast,
 } from '@pterodactyl/sdk';
-import { Bot, Link2, Pencil, Server as ServerIcon, Trash2 } from 'lucide-react';
+import { Bot, Info, Link2, Pencil, Server as ServerIcon, Trash2 } from 'lucide-react';
 import {
     createAdminService,
     deleteAdminService,
+    getAdminLiteLlmDetails,
     getAdminServices,
     getAgentDiscovery,
+    getAgentRuntime,
     getServers,
+    refreshAdminServiceHealth,
     updateAdminService,
 } from '../api';
+import { ServiceDetailDialog } from '../components/ServiceDetailDialog';
+import { HealthBadge } from '../components/HealthBadge';
 import { ServiceForm } from '../components/ServiceForm';
 import {
+    agentOperationLabel,
+    agentOperationTone,
+    agentStateLabel,
+    agentStateTone,
+    completeHealthResults,
     emptyServiceInput,
+    safeDisplayUrl,
     serviceInput,
     toAdminPayload,
     validateServiceInput,
@@ -31,10 +44,12 @@ import type { AdminService, ServiceInput } from '../types';
 
 export default function AdminLinksScreen() {
     const queryClient = useQueryClient();
+    const user = useCurrentUser();
     const [editingId, setEditingId] = useState<number | null>(null);
     const [input, setInput] = useState<ServiceInput>(emptyServiceInput);
     const [errors, setErrors] = useState<string[]>([]);
     const [deleteTarget, setDeleteTarget] = useState<AdminService | null>(null);
+    const [detailId, setDetailId] = useState<number | null>(null);
 
     const catalog = useQuery({
         queryKey: ['nulaunchpad', 'admin-services'],
@@ -48,13 +63,105 @@ export default function AdminLinksScreen() {
         staleTime: 30_000,
     });
 
+    const detailService = detailId === null
+        ? null
+        : catalog.data?.services.find((service) => service.id === detailId) ?? null;
+    const editingService = editingId === null
+        ? null
+        : catalog.data?.services.find((service) => service.id === editingId) ?? null;
+    const detailServer = detailService?.server_uuid
+        ? servers.data?.data.find((server) => server.attributes.uuid === detailService.server_uuid)
+        : undefined;
+    const detailNeedsHealth = detailService !== null
+        && (detailService.kind === 'agent'
+            || (detailService.kind === 'link' && detailService.health_enabled));
+
     const agentDiscovery = useQuery({
         queryKey: ['nulaunchpad', 'agent-discovery'],
         queryFn: getAgentDiscovery,
         enabled: input.kind === 'agent',
         retry: false,
-        staleTime: 30_000,
+        staleTime: 10_000,
     });
+
+    const agentRuntime = useQuery({
+        queryKey: ['nulaunchpad', 'agent-runtime'],
+        queryFn: getAgentRuntime,
+        enabled: Boolean(catalog.data?.services.some((service) => service.kind === 'agent')),
+        retry: false,
+        staleTime: 10_000,
+        refetchInterval: 15_000,
+        refetchOnWindowFocus: true,
+    });
+
+    const runtimeById = new Map(
+        (agentRuntime.data?.services ?? []).map((runtime) => [runtime.id, runtime])
+    );
+
+    const health = useQuery({
+        queryKey: ['nulaunchpad', 'health', 'admin', detailService?.id ?? 'none'],
+        queryFn: () => refreshAdminServiceHealth(detailService?.id ?? 0),
+        enabled: detailNeedsHealth,
+        staleTime: 10_000,
+        refetchOnWindowFocus: true,
+        retry: false,
+    });
+
+    const detailIsLiteLlm = detailService?.kind === 'agent'
+        && detailService.agent_service_id === 'litellm';
+    const liteLlm = useQuery({
+        queryKey: ['nulaunchpad', 'admin-litellm', detailService?.id ?? 'none'],
+        queryFn: () => getAdminLiteLlmDetails(detailService?.id ?? 0),
+        enabled: Boolean(user.rootAdmin) && detailIsLiteLlm,
+        retry: false,
+    });
+
+    const detailRuntime = detailService?.kind === 'agent'
+        ? runtimeById.get(detailService.id)
+        : undefined;
+    const detailHealth = (() => {
+        if (!detailService) {
+            return undefined;
+        }
+
+        if (detailNeedsHealth) {
+            const result = completeHealthResults(
+                health.isError ? {} : health.data?.health ?? {},
+                [detailService.id],
+                {
+                    loading: health.isLoading,
+                    error: health.isError,
+                    checkedAt: health.data?.checked_at ?? new Date().toISOString(),
+                    errorMessage: `Health check unavailable: ${httpErrorToHuman(health.error)}`,
+                    missingMessage: 'Health check unavailable: no result was returned for this service.',
+                    errorState: 'error',
+                    missingState: 'unavailable',
+                }
+            )[String(detailService.id)];
+
+            if (result) {
+                return result;
+            }
+        }
+
+        return detailRuntime?.last_health ?? undefined;
+    })();
+    const detailRuntimeService: AdminService | null = detailService
+        ? {
+            ...detailService,
+            health_enabled: detailService.kind === 'agent'
+                ? detailRuntime?.health_enabled ?? true
+                : detailService.health_enabled,
+            agent_state: detailService.kind === 'agent' ? detailRuntime?.agent_state ?? 'unknown' : null,
+            agent_actions: detailService.kind === 'agent' ? detailRuntime?.agent_actions ?? [] : [],
+            can_control: detailService.kind === 'agent' ? detailRuntime?.can_control ?? false : false,
+            control_unavailable_reason: detailService.kind === 'agent'
+                ? detailRuntime?.control_unavailable_reason
+                    ?? (agentRuntime.isLoading ? null : 'agent_unavailable')
+                : null,
+            agent_operation: detailRuntime?.agent_operation ?? null,
+        }
+        : null;
 
     const save = useMutation({
         mutationFn: async () => {
@@ -74,6 +181,7 @@ export default function AdminLinksScreen() {
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'admin-services'] });
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'catalog'] });
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'health'] });
+            void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'agent-runtime'] });
         },
         onError: (error) => {
             setErrors([httpErrorToHuman(error)]);
@@ -89,6 +197,7 @@ export default function AdminLinksScreen() {
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'admin-services'] });
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'catalog'] });
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'health'] });
+            void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'agent-runtime'] });
         },
         onError: (error) => toast.error(httpErrorToHuman(error)),
     });
@@ -137,12 +246,33 @@ export default function AdminLinksScreen() {
                 </Alert>
             )}
 
+            {agentRuntime.isError && (
+                <Alert type="warning" title="Host agent runtime could not be loaded.">
+                    {httpErrorToHuman(agentRuntime.error)} The catalog remains available and can still be edited.
+                </Alert>
+            )}
+
+            {agentRuntime.data && !agentRuntime.data.host.available && (
+                agentRuntime.data.host.enabled ? (
+                    <Alert type="warning" title="Host agent unavailable">
+                        {agentRuntime.data.host.message || 'The host agent is not reporting runtime state.'}
+                        {' '}Agent entries cannot be started or stopped until it is reachable.
+                    </Alert>
+                ) : (
+                    <p className="nlp:rounded-lg nlp:border nlp:border-dashed nlp:border-border nlp:p-3 nlp:text-sm nlp:text-muted-foreground">
+                        Host agent is disabled. Agent entries stay read-only and report no live
+                        health until it is enabled in the extension settings.
+                    </p>
+                )
+            )}
+
             <div className="nlp:grid nlp:gap-6 nlp:xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
                 <ServiceForm
                     value={input}
                     servers={servers.data?.data ?? []}
                     agentServices={agentDiscovery.data?.services ?? []}
                     agentDiscoveryError={agentDiscovery.isError ? httpErrorToHuman(agentDiscovery.error) : undefined}
+                    apiKeyMasked={editingService?.api_key_masked}
                     errors={errors}
                     pending={save.isPending}
                     editing={editingId !== null}
@@ -182,7 +312,7 @@ export default function AdminLinksScreen() {
                                             </div>
                                             <div className="nlp:mt-0.5 nlp:truncate nlp:text-xs nlp:text-muted-foreground">
                                                 {service.kind === 'link'
-                                                    ? service.url
+                                                    ? safeDisplayUrl(service.url) || 'Configured link'
                                                     : service.kind === 'agent'
                                                         ? `Host agent · ${service.agent_service_id || 'not mapped'}`
                                                         : servers.data?.data.find(
@@ -193,10 +323,45 @@ export default function AdminLinksScreen() {
                                                 {service.group_label || 'Services'} · sort {service.sort_order}
                                                 {service.health_url ? ' · health monitored' : ''}
                                                 {service.kind === 'agent' ? ' · host agent' : ''}
+                                                {service.api_base_url
+                                                    ? ` · API ${safeDisplayUrl(service.api_base_url) || 'configured'}`
+                                                    : ''}
                                             </div>
+                                    {service.kind === 'agent' && (() => {
+                                        const runtime = runtimeById.get(service.id);
+                                        const operation = runtime?.agent_operation;
+
+                                        return (
+                                            <div className="nlp:mt-2 nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
+                                                <Badge tone={agentStateTone(runtime?.agent_state)} variant="soft">
+                                                    {agentStateLabel(runtime?.agent_state)}
+                                                </Badge>
+                                                <HealthBadge
+                                                    result={runtime?.last_health ?? undefined}
+                                                    enabled={runtime?.health_enabled ?? true}
+                                                />
+                                                {operation && (
+                                                    <Badge tone={agentOperationTone(operation)} variant="soft">
+                                                        {agentOperationLabel(operation) || operation.state}
+                                                    </Badge>
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
                                         </div>
                                     </div>
-                                    <div className="nlp:flex nlp:shrink-0 nlp:items-center nlp:gap-1">
+                                    <div className="nlp:flex nlp:shrink-0 nlp:flex-wrap nlp:items-center nlp:justify-end nlp:gap-1">
+                                        <Button
+                                            isSecondary
+                                            size="xsmall"
+                                            onClick={() => setDetailId(service.id)}
+                                            aria-label={service.kind === 'agent'
+                                                ? `Manage ${service.label}`
+                                                : `View details for ${service.label}`}
+                                        >
+                                            <Info className="nlp:size-3.5" aria-hidden />
+                                            {service.kind === 'agent' ? 'Manage' : 'Details'}
+                                        </Button>
                                         <Button
                                             isSecondary
                                             size="xsmall"
@@ -244,6 +409,19 @@ export default function AdminLinksScreen() {
                         ? ' host agent service'
                         : ' linked service'} itself.
             </Dialog.Confirm>
+
+            <ServiceDetailDialog
+                service={detailRuntimeService}
+                health={detailHealth}
+                server={detailServer}
+                apiKeyMasked={detailService?.api_key_masked}
+                liteLlm={liteLlm.data}
+                liteLlmLoading={detailIsLiteLlm && liteLlm.isLoading}
+                liteLlmRefreshing={liteLlm.isFetching}
+                liteLlmError={liteLlm.isError ? httpErrorToHuman(liteLlm.error) : null}
+                onLiteLlmRefresh={() => void liteLlm.refetch()}
+                onClose={() => setDetailId(null)}
+            />
         </PageContentBlock>
     );
 }

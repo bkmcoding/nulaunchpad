@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ServiceLinkCard } from '../src/client/components/ServiceLinkCard';
 import type { LaunchpadService } from '../src/client/types';
 
@@ -103,5 +104,26 @@ describe('ServiceLinkCard', () => {
         );
 
         expect(screen.getByText('Not monitored')).toBeInTheDocument();
+    });
+
+    it('opens the details action without changing the external link', async () => {
+        const onDetails = vi.fn();
+        const user = userEvent.setup();
+
+        render(
+            <ServiceLinkCard
+                service={service}
+                health={undefined}
+                onDetails={onDetails}
+            />
+        );
+
+        await user.click(screen.getByRole('button', { name: 'View details for Jellyfin' }));
+
+        expect(onDetails).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('link', { name: /jellyfin/i })).toHaveAttribute(
+            'href',
+            'http://jellyfin.lan:8096'
+        );
     });
 });

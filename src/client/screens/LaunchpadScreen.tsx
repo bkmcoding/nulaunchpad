@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     Alert,
@@ -14,6 +14,7 @@ import {
 import { RefreshCw, Server as ServerIcon, ShieldCheck } from 'lucide-react';
 import { getCatalog, getServers, refreshHealth } from '../api';
 import { AgentServiceCard } from '../components/AgentServiceCard';
+import { ServiceDetailDialog } from '../components/ServiceDetailDialog';
 import { ServiceLinkCard } from '../components/ServiceLinkCard';
 import { ServerServiceCard } from '../components/ServerServiceCard';
 import {
@@ -29,6 +30,7 @@ import type { SdkServer } from '@pterodactyl/sdk';
 export default function LaunchpadScreen() {
     const user = useCurrentUser();
     const queryClient = useQueryClient();
+    const [detailId, setDetailId] = useState<number | null>(null);
 
     const catalog = useQuery({
         queryKey: ['nulaunchpad', 'catalog'],
@@ -81,6 +83,12 @@ export default function LaunchpadScreen() {
     );
     const summary = healthSummary(Object.values(healthById));
     const serverCount = visible.filter((service) => service.kind === 'pterodactyl').length;
+    const detailService = detailId === null
+        ? null
+        : visible.find((service) => service.id === detailId) ?? null;
+    const detailServer = detailService?.server_uuid
+        ? serversByUuid.get(detailService.server_uuid)
+        : undefined;
 
     const refresh = () => {
         void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'catalog'] });
@@ -170,6 +178,7 @@ export default function LaunchpadScreen() {
                                         server={service.server_uuid ? serversByUuid.get(service.server_uuid) : undefined}
                                         permissions={catalog.data?.permissions ?? {}}
                                         health={healthById[String(service.id)]}
+                                        onDetails={() => setDetailId(service.id)}
                                     />
                                 ))}
                             </div>
@@ -182,6 +191,13 @@ export default function LaunchpadScreen() {
                             {health.data?.checked_at && ` Last checked ${new Date(health.data.checked_at).toLocaleTimeString()}.`}
                         </p>
                     )}
+
+                    <ServiceDetailDialog
+                        service={detailService}
+                        server={detailServer}
+                        health={detailService ? healthById[String(detailService.id)] : undefined}
+                        onClose={() => setDetailId(null)}
+                    />
                 </>
             )}
         </PageContentBlock>
@@ -193,21 +209,23 @@ function LaunchpadEntry({
     server,
     permissions,
     health,
+    onDetails,
 }: {
     service: LaunchpadService;
     server?: SdkServer;
     permissions: LaunchpadCatalog['permissions'];
     health: HealthResult | undefined;
+    onDetails: () => void;
 }) {
     if (service.kind === 'pterodactyl' && server) {
-        return <ServerServiceCard service={service} server={server} permissions={permissions} />;
+        return <ServerServiceCard service={service} server={server} permissions={permissions} onDetails={onDetails} />;
     }
 
     if (service.kind === 'agent') {
-        return <AgentServiceCard service={service} health={health} />;
+        return <AgentServiceCard service={service} health={health} onDetails={onDetails} />;
     }
 
-    return <ServiceLinkCard service={service} health={health} />;
+    return <ServiceLinkCard service={service} health={health} onDetails={onDetails} />;
 }
 
 function SummaryTile({

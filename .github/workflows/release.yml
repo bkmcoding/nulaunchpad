@@ -54,18 +54,10 @@ jobs:
         run: npm run package
 
       - name: Verify extension archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          unzip -l nulaunchpad.pteroext > /tmp/nulaunchpad-archive.txt
-          cat /tmp/nulaunchpad-archive.txt
-          grep -q 'extension.json' /tmp/nulaunchpad-archive.txt
-          grep -q 'composer.json' /tmp/nulaunchpad-archive.txt
-          grep -q 'dist/client.js' /tmp/nulaunchpad-archive.txt
-          if grep -q 'host-agent' /tmp/nulaunchpad-archive.txt; then
-            echo 'host agent must remain outside the Panel extension archive' >&2
-            exit 1
-          fi
+        run: npm run test:package
+
+      - name: Test package-content audit
+        run: npm run test:package-audit
 
       - name: Upload extension artifact
         uses: actions/upload-artifact@v7

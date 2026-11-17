@@ -266,6 +266,73 @@ try {
     $assert($exception->httpStatus === 502, 'invalid control payload did not map to 502');
 }
 
+$assertConfigMessage = static function (
+    HostAgentConfig $config,
+    string $expectedMessage,
+    string $label,
+) use (&$failures): void {
+    try {
+        $config->assertUsable();
+        $failures[] = $label.' was accepted';
+    } catch (AgentException $exception) {
+        if ($exception->errorCode !== 'agent_configuration_invalid') {
+            $failures[] = $label.' did not report a configuration error';
+        }
+        if ($exception->httpStatus !== 422) {
+            $failures[] = $label.' did not map to HTTP 422';
+        }
+        if ($exception->getMessage() !== $expectedMessage) {
+            $failures[] = $label.' used the wrong message: '.$exception->getMessage();
+        }
+    }
+};
+
+$agentConfig = static fn (string $url, string $keyId, string $secret): HostAgentConfig
+    => new HostAgentConfig(true, $url, $keyId, $secret, '', null, 1000, 65536);
+$secretBase64Url = $fixture['test_key']['secret_base64url'];
+$shortSecret = rtrim(strtr(base64_encode(str_repeat('a', 16)), '+/', '-_'), '=');
+
+$assertConfigMessage(
+    $agentConfig('', 'nlp-test-1', $secretBase64Url),
+    'Set the host agent HTTPS origin in the extension settings.',
+    'a missing agent URL',
+);
+$assertConfigMessage(
+    $agentConfig('http://agent.test', 'nlp-test-1', $secretBase64Url),
+    'The host agent URL must be an HTTPS origin without a path.',
+    'a non-HTTPS agent URL',
+);
+$assertConfigMessage(
+    $agentConfig('https://agent.test/v1', 'nlp-test-1', $secretBase64Url),
+    'The host agent URL must be an HTTPS origin without a path.',
+    'an agent URL with a path',
+);
+$assertConfigMessage(
+    $agentConfig('https://agent.test', '', $secretBase64Url),
+    'Set the host agent key ID in the extension settings.',
+    'a missing agent key ID',
+);
+$assertConfigMessage(
+    $agentConfig('https://agent.test', 'Bad Key', $secretBase64Url),
+    'The host agent key ID is invalid.',
+    'an invalid agent key ID',
+);
+$assertConfigMessage(
+    $agentConfig('https://agent.test', 'nlp-test-1', ''),
+    'Set the host agent key secret in the extension settings.',
+    'a missing agent key secret',
+);
+$assertConfigMessage(
+    $agentConfig('https://agent.test', 'nlp-test-1', 'not base64url!'),
+    'The host agent secret is malformed.',
+    'a malformed agent key secret',
+);
+$assertConfigMessage(
+    $agentConfig('https://agent.test', 'nlp-test-1', $shortSecret),
+    'The host agent secret must contain at least 256 bits.',
+    'an agent key secret that is too short',
+);
+
 if ($failures !== []) {
     fwrite(STDERR, "Agent client failures:\n- ".implode("\n- ", $failures)."\n");
     exit(1);

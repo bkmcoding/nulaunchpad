@@ -8,6 +8,8 @@ const icons = {
     degraded: CircleAlert,
     down: CircleX,
     unknown: CircleHelp,
+    unavailable: CircleHelp,
+    error: CircleX,
 } satisfies Record<HealthState, typeof CircleHelp>;
 
 const iconColors: Record<HealthState, string> = {
@@ -15,6 +17,8 @@ const iconColors: Record<HealthState, string> = {
     degraded: 'nlp:text-warning',
     down: 'nlp:text-destructive',
     unknown: 'nlp:text-muted-foreground',
+    unavailable: 'nlp:text-muted-foreground',
+    error: 'nlp:text-destructive',
 };
 
 export function HealthBadge({
@@ -62,7 +66,7 @@ export function HealthBadge({
 }
 
 function healthDetail(result: HealthResult): string {
-    if (result.state === 'unknown') {
+    if (result.state === 'unknown' || result.state === 'unavailable' || result.state === 'error') {
         // A policy, DNS, timeout, or TLS problem is not proof that the service
         // is down. Show the diagnostic instead of the ambiguous "No response".
         return result.message || 'Could not check';

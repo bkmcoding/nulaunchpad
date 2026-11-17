@@ -13,6 +13,9 @@ class LaunchpadService extends Model
         'label',
         'kind',
         'url',
+        'api_base_url',
+        'api_auth_mode',
+        'api_key_ciphertext',
         'server_uuid',
         'agent_service_id',
         'icon',
@@ -22,6 +25,10 @@ class LaunchpadService extends Model
         'health_url',
         'health_expected_status',
         'allow_private',
+    ];
+
+    protected $hidden = [
+        'api_key_ciphertext',
     ];
 
     protected $casts = [

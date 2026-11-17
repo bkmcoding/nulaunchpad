@@ -8,7 +8,7 @@ import {
 } from '@pterodactyl/sdk';
 import { ArrowRight, Globe, Rocket, Server as ServerIcon } from 'lucide-react';
 import { getCatalog, getServers } from '../api';
-import { mergeVisibleServices, serverById } from '../logic';
+import { mergeVisibleServices, safeDisplayUrl, serverById } from '../logic';
 import type { LaunchpadService } from '../types';
 import type { SdkServer } from '@pterodactyl/sdk';
 
@@ -141,7 +141,7 @@ function QuickLink({
                 target="_blank"
                 rel="noreferrer"
                 className={commonClassName}
-                title={service.url}
+                title={safeDisplayUrl(service.url) ?? undefined}
             >
                 {content}
             </a>

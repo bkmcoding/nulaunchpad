@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -63,7 +63,26 @@ describe('AgentServiceCard', () => {
         expect(screen.getByRole('button', { name: /start service/i })).toBeInTheDocument();
     });
 
-    it('shows an unresolved outcome without enabling a new action', () => {
+    it('opens the read-only details action', async () => {
+        const onDetails = vi.fn();
+        const user = userEvent.setup();
+
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <AgentServiceCard
+                    service={service}
+                    health={undefined}
+                    onDetails={onDetails}
+                />
+            </QueryClientProvider>
+        );
+
+        await user.click(screen.getByRole('button', { name: 'View details for Local LLM' }));
+
+        expect(onDetails).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows an unresolved outcome with disabled actions', () => {
         renderCard({
             ...service,
             agent_state: 'running',
@@ -85,7 +104,25 @@ describe('AgentServiceCard', () => {
 
         expect(screen.getByText('Outcome unknown')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /acknowledge/i })).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /start/i })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /stop/i })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /start/i })).toBeDisabled();
+        expect(screen.getByRole('button', { name: /stop/i })).toBeDisabled();
+        expect(screen.getByText('Acknowledge the unresolved outcome before another action.')).toBeInTheDocument();
+    });
+
+    it('shows a disabled start and an enabled stop for a running service', async () => {
+        const user = userEvent.setup();
+        renderCard({
+            ...service,
+            agent_state: 'running',
+            agent_actions: ['health', 'start', 'stop'],
+            can_control: true,
+        });
+
+        expect(screen.getByRole('button', { name: /start/i })).toBeDisabled();
+        expect(screen.getByRole('button', { name: /stop/i })).toBeEnabled();
+        expect(screen.getByText('Already running.')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: /stop/i }));
+        expect(screen.getByText('Stop this LaunchAgent?')).toBeInTheDocument();
     });
 });

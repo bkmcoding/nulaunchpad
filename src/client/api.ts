@@ -5,8 +5,10 @@ import type {
     AgentActionType,
     AgentOperation,
     AgentDiscoveryResponse,
+    AgentRuntimeResponse,
     HealthResponse,
     LaunchpadCatalog,
+    LiteLlmDetailsResponse,
     ServerListResponse,
 } from './types';
 
@@ -20,6 +22,15 @@ export async function getCatalog(): Promise<LaunchpadCatalog> {
 
 export async function refreshHealth(): Promise<HealthResponse> {
     const { data } = await http.post<HealthResponse>(`${base}/health/refresh`, {});
+
+    return data;
+}
+
+export async function refreshAdminServiceHealth(id: number): Promise<HealthResponse> {
+    const { data } = await http.post<HealthResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${id}/health`,
+        {}
+    );
 
     return data;
 }
@@ -61,6 +72,22 @@ export async function getAgentDiscovery(): Promise<AgentDiscoveryResponse> {
     const { data } = await http.post<AgentDiscoveryResponse>(
         '/api/admin/extensions/nulaunchpad/agent/discover',
         {}
+    );
+
+    return data;
+}
+
+export async function getAgentRuntime(): Promise<AgentRuntimeResponse> {
+    const { data } = await http.get<AgentRuntimeResponse>(
+        '/api/admin/extensions/nulaunchpad/agent/runtime'
+    );
+
+    return data;
+}
+
+export async function getAdminLiteLlmDetails(serviceId: number): Promise<LiteLlmDetailsResponse> {
+    const { data } = await http.get<LiteLlmDetailsResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/litellm`
     );
 
     return data;

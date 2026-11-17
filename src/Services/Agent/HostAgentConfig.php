@@ -84,6 +84,10 @@ final class HostAgentConfig
 
     private function validate(): void
     {
+        if ($this->baseUrl === '') {
+            throw new AgentException('agent_configuration_invalid', 'Set the host agent HTTPS origin in the extension settings.', 422);
+        }
+
         $parts = parse_url($this->baseUrl);
         if (! is_array($parts)
             || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
@@ -96,12 +100,20 @@ final class HostAgentConfig
             throw new AgentException('agent_configuration_invalid', 'The host agent URL must be an HTTPS origin without a path.', 422);
         }
 
+        if ($this->keyId === '') {
+            throw new AgentException('agent_configuration_invalid', 'Set the host agent key ID in the extension settings.', 422);
+        }
+
         if (! preg_match('/^[a-z0-9][a-z0-9._-]{0,63}$/', $this->keyId)) {
             throw new AgentException('agent_configuration_invalid', 'The host agent key ID is invalid.', 422);
         }
 
-        if ($this->keySecret === '' || ! preg_match('/^[A-Za-z0-9_-]+$/', $this->keySecret)) {
-            throw new AgentException('agent_configuration_invalid', 'The host agent secret is missing or malformed.', 422);
+        if ($this->keySecret === '') {
+            throw new AgentException('agent_configuration_invalid', 'Set the host agent key secret in the extension settings.', 422);
+        }
+
+        if (! preg_match('/^[A-Za-z0-9_-]+$/', $this->keySecret)) {
+            throw new AgentException('agent_configuration_invalid', 'The host agent secret is malformed.', 422);
         }
 
         $secret = $this->decodeBase64Url($this->keySecret);

@@ -4,6 +4,7 @@ namespace NuLaunchpad\Services\Agent;
 
 use Illuminate\Support\Facades\Cache;
 use NuLaunchpad\Models\LaunchpadService;
+use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
 use Throwable;
 
 final class AgentHealthService
@@ -69,6 +70,57 @@ final class AgentHealthService
             'health' => $health,
             'checked_at' => $checkedAt,
         ];
+    }
+
+    /**
+     * Build the configured-agent health result for one or more services,
+     * including the disabled/unavailable fallback used by both the Launchpad
+     * and admin detail flows.
+     *
+     * @param iterable<LaunchpadService> $services
+     * @return array{health: array<string, array<string, mixed>>, checked_at: string}
+     */
+    public function checkConfigured(ExtensionSettingsRegistry $settings, iterable $services): array
+    {
+        $checkedAt = now()->toAtomString();
+        $serviceList = [];
+        $health = [];
+
+        foreach ($services as $service) {
+            $serviceList[] = $service;
+            $health[(string) $service->id] = $this->unknown(
+                $checkedAt,
+                'The host agent is disabled or unavailable.'
+            );
+        }
+
+        if ($health === []) {
+            return ['health' => [], 'checked_at' => $checkedAt];
+        }
+
+        try {
+            $config = HostAgentConfig::fromSettings($settings);
+            if (! $config->enabled) {
+                return ['health' => $health, 'checked_at' => $checkedAt];
+            }
+
+            $client = new HostAgentClient(
+                $config,
+                new CurlAgentTransport($config->caFile, $config->curlPin())
+            );
+            $result = $this->checkMany(
+                $client,
+                $serviceList,
+                max(5, (int) $settings->get('nulaunchpad')->get('health_cache_seconds', 30))
+            );
+
+            return [
+                'health' => array_replace($health, $result['health']),
+                'checked_at' => max($checkedAt, $result['checked_at']),
+            ];
+        } catch (Throwable) {
+            return ['health' => $health, 'checked_at' => $checkedAt];
+        }
     }
 
     /**

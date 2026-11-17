@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
     agentStateLabel,
     agentStateTone,
+    agentActionDisabledReason,
     agentOperationActive,
     agentOperationLabel,
-    canControlAgent,
     canPower,
     completeHealthResults,
     emptyServiceInput,
@@ -12,11 +12,18 @@ import {
     formatBytes,
     formatUptime,
     groupServices,
+    healthLabel,
     healthSummary,
+    healthTone,
+    isApplicationBaseUrl,
+    litellmEndpoints,
     mergeVisibleServices,
+    normalizeApiBaseUrl,
     permissionsFor,
+    safeDisplayUrl,
     serverState,
     toAdminPayload,
+    usesCloudflareAccessBasicAuth,
     validateServiceInput,
 } from '../src/client/logic';
 import type { HealthResult, LaunchpadService } from '../src/client/types';
@@ -144,10 +151,10 @@ describe('catalog filtering', () => {
         expect(mergeVisibleServices([agent], []).map((service) => service.id)).toEqual([4]);
         expect(agentStateLabel(agent.agent_state)).toBe('Running');
         expect(agentStateTone(agent.agent_state)).toBe('success');
-        expect(canControlAgent(agent, 'start')).toBe(false);
+        expect(agentActionDisabledReason(agent, 'start')).toBe('Read-only host agent');
     });
 
-    it('allows agent control only in a permitted state and without an active operation', () => {
+    it('gates agent actions by service state and operation status', () => {
         const agent: LaunchpadService = {
             ...link(5),
             kind: 'agent',
@@ -157,11 +164,12 @@ describe('catalog filtering', () => {
             can_control: true,
         };
 
-        expect(canControlAgent(agent, 'start')).toBe(true);
-        expect(canControlAgent(agent, 'stop')).toBe(false);
-        expect(canControlAgent({ ...agent, agent_state: 'running' }, 'stop')).toBe(true);
-        expect(canControlAgent({ ...agent, agent_state: 'starting' }, 'start')).toBe(false);
-        expect(canControlAgent({
+        expect(agentActionDisabledReason(agent, 'start')).toBeNull();
+        expect(agentActionDisabledReason(agent, 'stop')).toBe('Already stopped.');
+        expect(agentActionDisabledReason({ ...agent, agent_state: 'running' }, 'stop')).toBeNull();
+        expect(agentActionDisabledReason({ ...agent, agent_state: 'starting' }, 'start'))
+            .toBe('The service is already starting.');
+        expect(agentActionDisabledReason({
             ...agent,
             agent_operation: {
                 id: '5b2f6c1e-3a4d-4e5f-8a7b-1c2d3e4f5a6b',
@@ -175,7 +183,7 @@ describe('catalog filtering', () => {
                 acknowledged_at: null,
                 can_acknowledge: false,
             },
-        }, 'start')).toBe(false);
+        }, 'start')).toBe('A control request is already in progress.');
         expect(agentOperationActive({ state: 'accepted' } as never)).toBe(true);
         expect(agentOperationLabel({ action: 'start', state: 'succeeded' } as never)).toBe('Started');
     });
@@ -289,6 +297,31 @@ describe('formatting and admin payloads', () => {
         );
     });
 
+    it('labels explicit unavailable and error health states', () => {
+        expect(healthLabel('unavailable')).toBe('Unavailable');
+        expect(healthLabel('error')).toBe('Error');
+        expect(healthTone('unavailable')).toBe('neutral');
+        expect(healthTone('error')).toBe('danger');
+
+        const failed = completeHealthResults({}, [1], {
+            loading: false,
+            error: true,
+            checkedAt: 'now',
+            errorState: 'error',
+            errorMessage: 'Health check unavailable: probe failed.',
+        });
+        const missing = completeHealthResults({}, [1], {
+            loading: false,
+            error: false,
+            checkedAt: 'now',
+            missingState: 'unavailable',
+            missingMessage: 'Health check unavailable: no result.',
+        });
+
+        expect(failed['1']).toMatchObject({ state: 'error', message: 'Health check unavailable: probe failed.' });
+        expect(missing['1']).toMatchObject({ state: 'unavailable', message: 'Health check unavailable: no result.' });
+    });
+
     it('converts empty optional fields to null and keeps a valid expected status', () => {
         const payload = toAdminPayload({
             ...emptyServiceInput(),
@@ -301,6 +334,93 @@ describe('formatting and admin payloads', () => {
         expect(payload.icon).toBeNull();
         expect(payload.group_label).toBeNull();
         expect(payload.health_expected_status).toBe(204);
+        expect(payload.api_base_url).toBeNull();
+        expect(payload.api_key).toBeNull();
         expect(validateServiceInput({ ...emptyServiceInput(), label: 'x', url: 'http://x.test' })).toEqual([]);
+    });
+
+    it('carries API key changes without putting the key in read models', () => {
+        const input = {
+            ...emptyServiceInput(),
+            label: 'LiteLLM',
+            url: 'http://litellm.test',
+        };
+
+        expect(toAdminPayload({ ...input, api_key: 'sk-live-secret' })).toMatchObject({
+            api_key: 'sk-live-secret',
+            clear_api_key: false,
+        });
+        expect(toAdminPayload({ ...input, clear_api_key: true })).toMatchObject({
+            api_key: null,
+            clear_api_key: true,
+        });
+        expect(toAdminPayload({
+            ...input,
+            kind: 'pterodactyl',
+            server_uuid: 'abc',
+            api_key: 'sk-live-secret',
+            clear_api_key: true,
+        })).toMatchObject({
+            api_key: null,
+            clear_api_key: false,
+        });
+        expect(validateServiceInput({ ...input, api_key: 'x'.repeat(4097) })).toContain(
+            'The API key must be 4096 characters or fewer.'
+        );
+    });
+
+    it('normalizes LiteLLM endpoints and never exposes credentials or query values', () => {
+        expect(isApplicationBaseUrl('https://llm.example.test/v1')).toBe(true);
+        expect(isApplicationBaseUrl('https://user:pass@llm.example.test/v1')).toBe(false);
+        expect(isApplicationBaseUrl('https://llm.example.test/v1?api_key=secret')).toBe(false);
+
+        expect(normalizeApiBaseUrl('https://llm.example.test')).toBe('https://llm.example.test/v1');
+        expect(normalizeApiBaseUrl('https://llm.example.test/v1/')).toBe('https://llm.example.test/v1');
+        expect(normalizeApiBaseUrl('https://llm.example.test/api')).toBe('https://llm.example.test/api/v1');
+        expect(normalizeApiBaseUrl('https://llm.example.test/api/v1')).toBe('https://llm.example.test/api/v1');
+        expect(normalizeApiBaseUrl('https://user:pass@llm.example.test/v1')).toBeNull();
+        expect(normalizeApiBaseUrl('https://llm.example.test/v1?api_key=secret')).toBeNull();
+
+        expect(litellmEndpoints('https://llm.bkmcoding.com/v1')).toEqual({
+            base: 'https://llm.bkmcoding.com/v1',
+            models: 'https://llm.bkmcoding.com/v1/models',
+            chatCompletions: 'https://llm.bkmcoding.com/v1/chat/completions',
+        });
+        expect(usesCloudflareAccessBasicAuth('cloudflare_access_caddy_basic')).toBe(true);
+        expect(usesCloudflareAccessBasicAuth('none')).toBe(false);
+        expect(usesCloudflareAccessBasicAuth(null)).toBe(false);
+        expect(litellmEndpoints('https://llm.example.test/v1')).toEqual({
+            base: 'https://llm.example.test/v1',
+            models: 'https://llm.example.test/v1/models',
+            chatCompletions: 'https://llm.example.test/v1/chat/completions',
+        });
+
+        expect(safeDisplayUrl('https://user:pass@example.test:8443/app?token=secret#frag'))
+            .toBe('https://example.test:8443/app');
+        expect(safeDisplayUrl('not a url')).toBeNull();
+    });
+
+    it('validates the public application base URL and carries it into the admin payload', () => {
+        const invalid = {
+            ...emptyServiceInput(),
+            label: 'LiteLLM',
+            kind: 'agent' as const,
+            agent_service_id: 'litellm',
+            api_base_url: 'https://llm.example.test/v1?api_key=secret',
+        };
+
+        expect(validateServiceInput(invalid)).toContain(
+            'The application API base URL must be HTTP(S) without credentials, a query string, or a fragment.'
+        );
+
+        const payload = toAdminPayload({
+            ...invalid,
+            api_base_url: 'https://llm.example.test/v1/',
+            api_auth_mode: 'cloudflare_access_caddy_basic',
+        });
+
+        expect(payload.api_base_url).toBe('https://llm.example.test/v1/');
+        expect(payload.api_auth_mode).toBe('cloudflare_access_caddy_basic');
+        expect(validateServiceInput({ ...invalid, api_base_url: 'https://llm.example.test/v1' })).toEqual([]);
     });
 });

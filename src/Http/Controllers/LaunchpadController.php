@@ -7,12 +7,10 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use NuLaunchpad\Models\AgentAction;
 use NuLaunchpad\Models\LaunchpadService;
-use NuLaunchpad\Services\Agent\AgentDiscoveryService;
+use NuLaunchpad\Services\Agent\AgentCatalogPresenter;
 use NuLaunchpad\Services\Agent\AgentHealthService;
-use NuLaunchpad\Services\Agent\AgentControlService;
-use NuLaunchpad\Services\Agent\CurlAgentTransport;
-use NuLaunchpad\Services\Agent\HostAgentClient;
-use NuLaunchpad\Services\Agent\HostAgentConfig;
+use NuLaunchpad\Services\Agent\AgentOperationLookup;
+use NuLaunchpad\Services\Agent\AgentSnapshotService;
 use NuLaunchpad\Services\HealthBatch;
 use NuLaunchpad\Services\HealthChecker;
 use NuLaunchpad\Services\HealthResultSet;
@@ -28,9 +26,6 @@ class LaunchpadController
     private const HEALTH_REFRESH_LOCK_SECONDS = 30;
     private const HEALTH_SNAPSHOT_SECONDS = 300;
     private const HEALTH_REFRESH_IN_PROGRESS_MESSAGE = 'The health refresh is already in progress.';
-    private const AGENT_DISCOVERY_CACHE_KEY = 'nulaunchpad:agent:discovery';
-    private const AGENT_DISCOVERY_CACHE_SECONDS = 10;
-
     public function index(Request $request, ExtensionSettingsRegistry $settings): JsonResponse
     {
         $user = $request->user();
@@ -80,56 +75,48 @@ class LaunchpadController
         }
 
         $config = $settings->get('nulaunchpad');
-        $agentServices = $this->agentSnapshot($settings);
+        $agentSnapshot = (new AgentSnapshotService())->snapshot($settings);
+        $agentServices = $agentSnapshot['services'];
+        $agentAvailable = (bool) $agentSnapshot['available'];
         $controlEnabled = (bool) $config->get('agent_control_enabled', false);
-        $agentIds = $visible
-            ->where('kind', 'agent')
-            ->pluck('id')
-            ->filter()
-            ->values();
-        $latestActions = $agentIds->isEmpty()
-            ? collect()
-            : AgentAction::query()
-                ->whereIn('catalog_service_id', $agentIds)
-                ->where('user_id', $user->id)
-                ->orderByDesc('id')
-                ->get()
-                ->unique('catalog_service_id')
-                ->keyBy('catalog_service_id');
-        $presenter = new AgentControlService();
+        $latestActions = (new AgentOperationLookup())->latestForServices($visible, $user);
+        $presenter = new AgentCatalogPresenter();
 
         return new JsonResponse([
-            'services' => $visible->map(function (LaunchpadService $service) use ($agentServices, $controlEnabled, $latestActions, $presenter, $user): array {
+            'services' => $visible->map(function (LaunchpadService $service) use ($agentServices, $agentAvailable, $controlEnabled, $latestActions, $presenter, $user): array {
                 $agent = $service->kind === 'agent' && $service->agent_service_id !== null
                     ? ($agentServices[$service->agent_service_id] ?? null)
                     : null;
-                $actions = $service->kind === 'agent' && is_array($agent['actions'] ?? null)
-                    ? array_values(array_intersect($agent['actions'], ['health', 'start', 'stop']))
-                    : [];
-                $operation = $service->kind === 'agent'
-                    ? $latestActions->get($service->id)
-                    : null;
+                $operation = $latestActions[$service->id] ?? null;
+                $fields = $presenter->present(
+                    $service,
+                    is_array($agent) ? $agent : null,
+                    $operation instanceof AgentAction ? $operation : null,
+                    $controlEnabled,
+                    (bool) $user->root_admin,
+                    $agentAvailable,
+                );
 
                 return [
                     'id' => $service->id,
                     'label' => $service->label,
                     'kind' => $service->kind,
                     'url' => $service->kind === 'link' ? $service->url : null,
+                    'api_base_url' => $service->api_base_url,
+                    'api_auth_mode' => $service->api_auth_mode ?: 'none',
                     'server_uuid' => $service->kind === 'pterodactyl' ? $service->server_uuid : null,
+                    'agent_service_id' => $service->kind === 'agent' ? $service->agent_service_id : null,
                     'icon' => $service->icon,
                     'group_label' => $service->group_label,
                     'sort_order' => $service->sort_order,
                     'health_enabled' => ($service->kind === 'link' && $service->health_url !== null)
-                        || ($service->kind === 'agent' && in_array('health', $actions, true)),
+                        || $fields['agent_health_enabled'],
                     'allow_private' => (bool) $service->allow_private,
-                    'agent_state' => $service->kind === 'agent' ? ($agent['state'] ?? 'unknown') : null,
-                    'agent_actions' => $service->kind === 'agent' ? $actions : [],
-                    'can_control' => $service->kind === 'agent'
-                        && $user->root_admin
-                        && $controlEnabled
-                        && ($agent['kind'] ?? null) === 'launchd'
-                        && array_intersect($actions, ['start', 'stop']) !== [],
-                    'agent_operation' => $operation instanceof AgentAction ? $presenter->present($operation) : null,
+                    'agent_state' => $fields['agent_state'],
+                    'agent_actions' => $fields['agent_actions'],
+                    'can_control' => $fields['can_control'],
+                    'control_unavailable_reason' => $fields['control_unavailable_reason'],
+                    'agent_operation' => $fields['agent_operation'],
                 ];
             })->values(),
             'permissions' => $permissions,
@@ -203,86 +190,12 @@ class LaunchpadController
     }
 
     /**
-     * @return array<string, array<string, mixed>>
-     */
-    private function agentSnapshot(ExtensionSettingsRegistry $settings): array
-    {
-        try {
-            $config = HostAgentConfig::fromSettings($settings);
-            if (! $config->enabled) {
-                return [];
-            }
-
-            $cached = Cache::get(self::AGENT_DISCOVERY_CACHE_KEY);
-            if (is_array($cached)) {
-                return $cached;
-            }
-
-            $client = new HostAgentClient(
-                $config,
-                new CurlAgentTransport($config->caFile, $config->curlPin())
-            );
-            $discovery = (new AgentDiscoveryService())->discover($client);
-            $services = [];
-
-            foreach ($discovery['services'] as $service) {
-                $services[$service['id']] = $service;
-            }
-
-            Cache::put(self::AGENT_DISCOVERY_CACHE_KEY, $services, self::AGENT_DISCOVERY_CACHE_SECONDS);
-
-            return $services;
-        } catch (\Throwable) {
-            return [];
-        }
-    }
-
-    /**
      * @param iterable<LaunchpadService> $services
      * @return array{health: array<string, array<string, mixed>>, checked_at: string}
      */
     private function agentHealth(ExtensionSettingsRegistry $settings, iterable $services): array
     {
-        $checkedAt = now()->toAtomString();
-        $health = [];
-
-        foreach ($services as $service) {
-            $health[(string) $service->id] = [
-                'state' => 'unknown',
-                'http_status' => null,
-                'latency_ms' => null,
-                'checked_at' => $checkedAt,
-                'message' => 'The host agent is disabled or unavailable.',
-            ];
-        }
-
-        if ($health === []) {
-            return ['health' => [], 'checked_at' => $checkedAt];
-        }
-
-        try {
-            $config = HostAgentConfig::fromSettings($settings);
-            if (! $config->enabled) {
-                return ['health' => $health, 'checked_at' => $checkedAt];
-            }
-
-            $client = new HostAgentClient(
-                $config,
-                new CurlAgentTransport($config->caFile, $config->curlPin())
-            );
-            $result = (new AgentHealthService())->checkMany(
-                $client,
-                $services,
-                max(5, (int) $settings->get('nulaunchpad')->get('health_cache_seconds', 30))
-            );
-
-            return [
-                'health' => array_replace($health, $result['health']),
-                'checked_at' => max($checkedAt, $result['checked_at']),
-            ];
-        } catch (\Throwable) {
-            return ['health' => $health, 'checked_at' => $checkedAt];
-        }
+        return (new AgentHealthService())->checkConfigured($settings, $services);
     }
 
     /**

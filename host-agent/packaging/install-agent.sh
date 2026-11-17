@@ -99,6 +99,13 @@ AGENT_HOME="$HOME/Library/Application Support/NuLaunchpad/agent"
 AGENT_BIN="$AGENT_HOME/bin/nulaunchpad-agent"
 AGENT_CONFIG="$AGENT_HOME/config.toml"
 PLIST_DIR="$HOME/Library/LaunchAgents"
+
+# Refuse before the bootout below. Using the installed config as the source
+# would otherwise stop the running agent and then fail in install(1).
+if [ "$CONFIG" -ef "$AGENT_CONFIG" ]; then
+    die "refusing to use the installed config as --config source; pass the source config instead: $CONFIG"
+fi
+
 PLIST="$PLIST_DIR/$LABEL.plist"
 LOG_DIR="$HOME/Library/Logs/NuLaunchpad"
 DOMAIN="gui/$(id -u)"

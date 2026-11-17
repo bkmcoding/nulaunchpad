@@ -1,0 +1,9 @@
+{
+  "services": [
+    {
+      "label": "LiteLLM",
+      "kind": "agent",
+      "agent_service_id": "litellm"
+    }
+  ]
+}

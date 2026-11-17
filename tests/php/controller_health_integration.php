@@ -272,6 +272,7 @@ namespace {
     require __DIR__.'/../../src/Services/HealthTargetPolicy.php';
     require __DIR__.'/../../src/Services/HealthTransport.php';
     require __DIR__.'/../../src/Services/HealthChecker.php';
+    require __DIR__.'/../../src/Services/Agent/AgentHealthService.php';
     require __DIR__.'/../../src/Http/Controllers/LaunchpadController.php';
 
     function now(): object

@@ -2,6 +2,8 @@
 
 namespace NuLaunchpad;
 
+use NuLaunchpad\Console\Commands\BackupData;
+use NuLaunchpad\Console\Commands\RestoreData;
 use Pterodactyl\Extensions\ExtensionProvider;
 use Pterodactyl\Services\Extensions\ExtensionSettingDefinition;
 use Pterodactyl\Services\Extensions\ExtensionSettingsDefinition;
@@ -11,6 +13,7 @@ class NuLaunchpadProvider extends ExtensionProvider
     public function boot(): void
     {
         $this->registerApiRoutes();
+        $this->registerCommands([BackupData::class, RestoreData::class]);
         $this->loadExtensionMigrations();
 
         $this->registerSettings(new ExtensionSettingsDefinition($this->settings(), [
@@ -55,6 +58,26 @@ class NuLaunchpadProvider extends ExtensionProvider
                 ->label('Allow private health targets')
                 ->help('Required before a health probe may reach a private or LAN address. Individual services must also opt in.')
                 ->field('toggle'),
+
+            ExtensionSettingDefinition::make(
+                'litellm_base_url',
+                'litellm_base_url',
+                'http://host.docker.internal:4000',
+                ['nullable', 'string', 'url', 'regex:/^https?:\/\/[^\/?#]+$/i']
+            )
+                ->label('LiteLLM server URL')
+                ->help('Server-side LiteLLM origin used by the read-only Details section. Do not include a path, credentials, query, or fragment. Defaults to the local nuframe Docker host gateway.')
+                ->field('text'),
+
+            ExtensionSettingDefinition::make(
+                'litellm_admin_url',
+                'litellm_admin_url',
+                'http://127.0.0.1:4000/ui',
+                ['nullable', 'string', 'url', 'regex:/^https?:\/\/[^?#]+$/i']
+            )
+                ->label('LiteLLM Admin UI URL')
+                ->help('Root-admin-only link shown in Launchpad Details. Defaults to the local LiteLLM UI. The browser must be able to reach this URL.')
+                ->field('text'),
 
             ExtensionSettingDefinition::make(
                 'agent_enabled',

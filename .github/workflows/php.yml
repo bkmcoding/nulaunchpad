@@ -62,3 +62,12 @@ jobs:
 
       - name: Run controller health tests
         run: php tests/php/controller_health_integration.php
+
+      - name: Run API key vault tests
+        run: php tests/php/api_key_vault_test.php
+
+      - name: Run admin agent runtime tests
+        run: php tests/php/admin_agent_runtime_test.php
+
+      - name: Run LiteLLM details tests
+        run: php tests/php/litellm_test.php

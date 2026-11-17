@@ -41,7 +41,7 @@ It is deliberately narrow in what it can change:
 | Launchpad | `/account/launchpad` | Signed-in users |
 | Launchpad links | `/panel/launchpad-links` | Root administrators |
 
-The account screen groups curated external links, Pterodactyl servers, and host-agent services, shows HTTP health, and displays Pterodactyl CPU/memory/disk/uptime. Pterodactyl Start/Stop controls appear when the signed-in user has `control.start` or `control.stop`. LaunchAgent Start/Stop controls appear only for root administrators when host-agent control is enabled, the agent advertises the action, the service is in a state that permits it, and no control operation is unresolved.
+The account screen groups curated external links, Pterodactyl servers, and host-agent services, shows HTTP health, and displays Pterodactyl CPU/memory/disk/uptime. Pterodactyl Start/Stop controls appear when the signed-in user has `control.start` or `control.stop`. LaunchAgent controls appear only for root administrators when host-agent control is enabled and the agent advertises the action. Start and Stop remain visible with a disabled reason when the current state or an unresolved operation prevents an action.
 
 The normal Panel dashboard gets a compact **Launchpad** card in its `dashboard.after` slot. It shows up to four visible shortcuts and links straight to the full Launchpad; root administrators also get a direct Manage link. The card keeps the shortcut visible when no services are configured.
 
@@ -51,11 +51,38 @@ Power controls use a confirmation dialog and the signed-in user's Panel session 
 
 Catalog rows live in `ext_nulaunchpad_services`:
 
-- `link`: label, URL, optional icon/group/sort order, optional health URL and expected HTTP status.
+- `link`: label, URL, optional public application API base URL, per-entry API authentication mode, and an optional encrypted API key, plus optional icon/group/sort order, optional health URL and expected HTTP status.
 - `pterodactyl`: label/icon and a server UUID. The URL and health are derived from the Panel server.
-- `agent`: label/icon and an `agent_service_id` discovered from the private host agent. The agent mapping is unique, requires `agent_enabled`, and has no URL or power fields. Advertised `health`, `start`, and `stop` actions come from the agent allowlist; the browser never receives the agent URL, label, plist path, or key.
+- `agent`: label/icon and an `agent_service_id` discovered from the private host agent. The agent mapping is unique, requires `agent_enabled`, and has no power fields. Advertised `health`, `start`, and `stop` actions come from the agent allowlist; the browser never receives the agent URL, label, plist path, or key. An optional public application API base URL can be attached to expose copyable LiteLLM/OpenAI-compatible endpoints; it is not the private agent URL and must not contain credentials or a query string. Each entry also has an API authentication mode. Setting it to **Cloudflare Access + Caddy Basic** adds the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers plus Caddy Basic authentication to the copy examples. The current `llm.bkmcoding.com` gateway uses that mode explicitly; no hostname is special-cased. Entries left on the default endpoint-specific mode show generic guidance without assuming an auth scheme. Cloudflare Access and Caddy Basic credentials remain placeholders and are not stored.
+
+The optional API key is stored as ciphertext using the Panel's `APP_KEY`; the database never stores the plaintext. The admin API exposes only `api_key_set` and the fixed mask `••••••••`, never the raw key after saving. Leaving the key field blank while editing keeps the stored key; **Remove stored API key** deletes it. The key is used only by the server-side read-only LiteLLM Details request (`GET /v1/models`) for an agent entry mapped to `litellm`; it is never sent to the browser, logged, or used for provisioning or power actions.
 
 Regular users see all visible external links, but only Pterodactyl entries for servers they can access as owner, subuser, or root administrator. Unavailable/server-deleted entries are filtered out by the backend.
+
+The full Launchpad and the admin Configured services list expose a Details dialog for every visible entry. It shows sanitized metadata, the latest health result where available, Pterodactyl resource state, and host-agent state/operation information without exposing health targets, agent credentials, raw keys, plist paths, or commands. Admin Details additionally shows the masked API-key value when one is stored; the public Launchpad never receives the key or its mask. For an agent entry mapped to `litellm`, root-admin Details also shows a read-only LiteLLM gateway section with model aliases, authenticated `/v1/models` readiness, and a root-only Admin UI link. The public Launchpad does not request or receive that section. For root administrators with host-agent control enabled, agent Details also provides the same confirmed Start/Stop controls as the Launchpad, with disabled actions explained. Administrators still create and edit entries in the existing Manage links form.
+
+## LiteLLM details
+
+The LiteLLM gateway section is available only in the root-admin Configured services screen for an `agent` entry whose `agent_service_id` is `litellm`. It is read-only and does not create services, manage budgets or virtual keys, send chat requests, or change process start/stop behavior.
+
+- The server calls the configured `litellm_base_url` at `/v1/models` with the decrypted stored key as a Bearer token. That authenticated call provides both the model aliases and gateway readiness.
+- LiteLLM's unauthenticated `/health/readiness` and `/ui` routes are not called server-side. The Admin UI link is returned as a browser-only URL to root administrators; the stored key is never included in it.
+- A 2xx model list with usable IDs is `up`; 401/403, 404/405, 429, redirects, and other 4xx responses are `degraded`; 5xx responses are `down`; transport, DNS, timeout, TLS, and malformed-response failures are `unknown`. A missing or unreadable stored key is `unknown` and no outbound request is made.
+- When a base URL and stored key are present, opening Details performs one authenticated read-only request. The **Refresh** action in the section header repeats that same request without closing the dialog, so readiness and model aliases can be rechecked on demand. A failed recheck keeps the previous result visible alongside the failure and its original check time. Responses are private and `no-store`; no model data or key is cached server-side.
+- The base URL must be an HTTP(S) origin with no path, credentials, query, or fragment. The resolved address is pinned for the request; unspecified, link-local, multicast, and broadcast addresses are rejected. Private/LAN targets are allowed because the default local LiteLLM listener is private, but the setting is administrator-controlled.
+- The default base `http://host.docker.internal:4000` is reachable from the local nuframe Panel container. A remote Panel must use an origin it can actually reach. The default Admin UI link `http://127.0.0.1:4000/ui` is opened by the administrator's browser, not by the Panel.
+
+### Local smoke test
+
+The live smoke test runs inside the local Panel container, uses the Panel's configured LiteLLM base and the extension's server-side gateway service, and verifies readiness plus at least one model alias. NuLaunchpad must be installed and enabled in that Panel.
+
+```bash
+read -rsp 'LITELLM_API_KEY: ' LITELLM_API_KEY; echo
+export LITELLM_API_KEY
+npm run test:litellm:smoke
+```
+
+The key is passed to the container through its environment, not through command arguments. The test does not write it to the database or include it in output. If `LITELLM_API_KEY` is unset or empty, it prints `SKIP: LITELLM_API_KEY is not set.` and exits successfully. Set `PANEL_CONTAINER` to use a container other than `nuframe-panel-panel-1`.
 
 ## Health checks
 
@@ -88,6 +115,8 @@ Extension settings are registered by the provider and appear in the Panel's exte
 | `health_cache_seconds` | `30` | Health result cache |
 | `refresh_seconds` | `30` | Frontend refresh interval |
 | `allow_private_targets` | `false` | Global private-target gate |
+| `litellm_base_url` | `http://host.docker.internal:4000` | Server-side LiteLLM origin for read-only Details |
+| `litellm_admin_url` | `http://127.0.0.1:4000/ui` | Root-admin-only LiteLLM Admin UI link; opened by the browser |
 | `agent_enabled` | `false` | Enable signed agent discovery, health, and operation polling |
 | `agent_control_enabled` | `false` | Allow root-admin LaunchAgent start/stop |
 | `agent_base_url` | empty | Private HTTPS origin, no path or credentials |
@@ -113,9 +142,12 @@ Client:
 Admin (root only):
 
 - `GET /api/admin/extensions/nulaunchpad/services`
+- `GET /api/admin/extensions/nulaunchpad/services/{service}/litellm` (read-only models/readiness for the mapped LiteLLM agent)
 - `POST /api/admin/extensions/nulaunchpad/services`
+- `POST /api/admin/extensions/nulaunchpad/services/{service}/health` (targeted read-only health for any configured service, including hidden entries)
 - `PUT /api/admin/extensions/nulaunchpad/services/{service}`
 - `DELETE /api/admin/extensions/nulaunchpad/services/{service}`
+- `GET /api/admin/extensions/nulaunchpad/agent/runtime` (sanitized catalog runtime state and latest operation)
 - `POST /api/admin/extensions/nulaunchpad/agent/discover` (read-only agent discovery)
 - `POST /api/admin/extensions/nulaunchpad/operations/{publicId}/acknowledge` (acknowledge a terminal unknown)
 
@@ -179,7 +211,11 @@ Build first, then package only runtime files:
 
 ```bash
 npm run package
-# writes nulaunchpad.pteroext in this directory
+# builds, writes nulaunchpad.pteroext, and audits its contents
+npm run test:package
+# audits an already-built archive without rebuilding
+npm run test:package-audit
+# runs the package-content regression cases
 ```
 
 The archive contains `extension.json`, `composer.json`, `routes/`, `database/`,
@@ -188,6 +224,16 @@ the built `dist/` directory, `README.md`, and `package.json`. Frontend source,
 `node_modules`, tests, source maps, and local env files stay out. To install from
 the repository root release directory, copy the archive to
 `release/nulaunchpad.pteroext` (that directory is gitignored).
+
+`scripts/check-package-contents.sh` runs as part of `npm run package` and again
+in the Node and release CI workflows. It fails on database dumps, `.env` files,
+host-agent or TOML configuration, TLS/private keys, seed/fixture/backup data,
+and secret-like contents such as provider tokens or private-key blocks. JSON
+service-row detection handles both compact and pretty-printed/multiline rows,
+including `label` and `kind` in either order. It also rejects unsafe archive
+paths and symlinks. Findings name only the offending file or category, never the
+matching secret value. `npm run test:package-audit` exercises the compact,
+pretty-printed, and reverse-order regression cases.
 
 The macOS host agent is packaged separately and is never included in
 `nulaunchpad.pteroext`. From the repository root, `npm run package:agent`
@@ -228,16 +274,74 @@ The Panel side signs every request with HMAC-SHA256 contract 1.1 / wire revision
 
 Deployment and public exposure remain separate: the agent controls launchd lifecycle only, and neither the agent nor this extension deploys service code or changes public routes. The architecture and full contract are in [docs/host-agent-contract.md](docs/host-agent-contract.md) and [docs/macos-host-agent-plan.md](docs/macos-host-agent-plan.md).
 
+### Host agent unavailable
+
+The root-admin **Launchpad links** screen shows a **Host agent unavailable** warning when the catalog contains an agent entry and the Panel cannot use the host agent. It appears when `agent_enabled` is on but `agent_base_url` is blank or is not a private HTTPS origin without a path, when the key ID or secret is missing or invalid, or when the agent is unreachable. The line below the title names the specific configuration problem.
+
+Clear it by setting `agent_base_url` to the private HTTPS origin, such as `https://mac-mini.tailnet:9443`, entering the matching `agent_key_id` and `agent_key_secret`, and running Discover. A local Docker Panel cannot reach an agent bound only to `127.0.0.1`; bind the agent to an address the Panel can reach. If you do not run the host agent, turn `agent_enabled` off instead: agent entries then stay read-only and the screen shows a neutral disabled note rather than the warning.
+
+## Online setup runbook
+
+Current hosted Panel: `https://oracle.bkmcoding.com` (admin screen: `/panel/launchpad-links`). Both the Panel and the Mac must be on the same tailnet. The values below are non-secret deployment settings; the agent secret and LiteLLM key are entered in the Panel and encrypted at rest, never in this file.
+
+| Setting | Value |
+| --- | --- |
+| `agent_base_url` | `https://bkmacs-macbook-pro.tail6bde1b.ts.net:9443` |
+| `agent_key_id` | `nlp-local-1` |
+| `agent_enabled` / `agent_control_enabled` | `true` / `true` |
+| `litellm_base_url` | `https://bkmacs-macbook-pro.tail6bde1b.ts.net` |
+| `litellm_admin_url` | `https://bkmacs-macbook-pro.tail6bde1b.ts.net/ui` |
+
+Set the `agent_*` and `litellm_*` settings with `PATCH /api/admin/extensions/nulaunchpad/settings` (the online Panel has no Extensions page); send a `settings` object. The private `litellm_base_url` is for the server-side gateway check; the catalog entry keeps its public `https://llm.bkmcoding.com/v1` base for app handoff.
+
+On the Mac, with LiteLLM listening on `127.0.0.1:4000`, expose it to the tailnet:
+
+```bash
+tailscale serve --bg 4000
+tailscale serve status
+```
+
+The proxy is `https://bkmacs-macbook-pro.tail6bde1b.ts.net` (tailnet only); the agent remains on `:9443`. Reload Launchpad links (agent discovery runs on load) and use **Refresh** in LiteLLM Details for the gateway.
+
+### Rotation
+
+- **Agent key:** add a new `[[keys]]` entry in `~/Library/Application Support/NuLaunchpad/agent/config.toml` pointing to a new mode-`0600` file in `~/Library/Application Support/NuLaunchpad/agent/keys/` (unpadded base64url, no trailing newline, at least 32 decoded bytes); restart with `launchctl kickstart -k gui/$(id -u)/com.nulaunchpad.agent`. Keep the old key, update `agent_key_id`/`agent_key_secret` (the new file's contents) in the Panel, and reload Launchpad links to trigger discovery. After the new key works, remove the old entry and restart again.
+- **LiteLLM key:** the current key is **All Proxy Models**, so it already includes every registered model; `local-tts` will appear automatically once the TTS upstream is registered, without editing or replacing the key. If the key is later narrowed, include both `local-llm` and `local-tts`. To rotate the key, create a new virtual key with model-list access in the admin UI at `https://bkmacs-macbook-pro.tail6bde1b.ts.net/ui`, replace the LiteLLM entry's API key in Launchpad links, save, and click **Refresh** in LiteLLM Details. Revoke the old key after the new one shows **Up**.
+
+### Disable
+
+- Set `agent_control_enabled` off to remove start/stop. Set `agent_enabled` off to make agent entries read-only and show the neutral disabled note.
+- Remove the Tailscale proxy with `tailscale serve reset` (this clears all Tailscale Serve config; the current setup uses only this proxy).
+- Optional: stop the agent with `launchctl bootout gui/$(id -u)/com.nulaunchpad.agent`; re-enable it with `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/com.nulaunchpad.agent.plist"`.
+- If decommissioning rather than pausing, remove the stored API key in the LiteLLM entry and revoke the virtual key in LiteLLM.
+
 ## Public AI gateway templates
 
 The public gateway templates are separate from the extension archive and the host agent. [`deploy/gateway/`](deploy/gateway/) contains the Cloudflare Tunnel ingress, Access application/policy JSON, loopback Caddy config, LiteLLM config, and non-secret environment templates. Caddy presents the standard audio paths, rewrites whisper.cpp transcription to `/inference`, enforces per-client Basic keys, and applies per-IP/per-client rate and rolling request quotas plus route body caps; LiteLLM provides LLM and TTS model routing on loopback. The production Caddyfile, custom rate-limit build, client-key generation/rotation helper, TLS assumptions, and health checks are in [`deploy/gateway/caddy/`](deploy/gateway/caddy/). ComfyUI runs on a separate hostname with a dedicated macOS user, read-only model/app trees, a Unix-socket listener, its own loopback Caddy proxy, upload/queue limits, and a daily output-retention job; see [docs/comfyui-isolation.md](docs/comfyui-isolation.md).
 
 Do not enable public routing through the host agent. The agent controls local LaunchAgents only. The full provisioning, acceptance-test, key-rotation, and rollback sequence is in [docs/gateway-deployment.md](docs/gateway-deployment.md), and the concrete public-route failure matrix is in [docs/gateway-verification-plan.md](docs/gateway-verification-plan.md).
 
+## Updating an installed extension
+
+Replacing the extension with `p:extension:install --replace --enable` preserves the existing extension tables and `extension_settings`, but take an explicit encrypted snapshot before an upgrade so a failed or partial replacement is recoverable. The backup includes the service rows and the complete NuLaunchpad settings set, including encrypted secret values, encrypted again with the Panel's `APP_KEY`; no secret is printed.
+
+Run these commands as the Panel runtime user from the Panel checkout:
+
+```bash
+php artisan nulaunchpad:backup --path=/tmp/nulaunchpad-before-reinstall.enc
+php artisan p:extension:install /path/to/nulaunchpad.pteroext --replace --enable
+php artisan nulaunchpad:restore --path=/tmp/nulaunchpad-before-reinstall.enc
+```
+
+Restore is conservative: it only fills an empty service table or an empty NuLaunchpad settings set. Use `--force` only when you explicitly want the snapshot to replace current data. The repository wrapper performs the same sequence and keeps the snapshot if installation fails:
+
+```bash
+PANEL_DIR=/var/www/pterodactyl scripts/reinstall-extension.sh /path/to/nulaunchpad.pteroext
+```
+
 ## Limitations
 
-- No manual Panel integration has been run in this workspace: there is no local Pterodactyl database, Panel runtime, or PHP/Composer installation. The PHP checks here are syntax checks plus framework-free policy and controller integration tests.
-- `p:extension:doctor` was not run for the same reason; use it in the target Panel checkout before installing.
+- `p:extension:doctor` has not been run here; use it in the target Panel checkout before installing.
 - Health latency is measured around the pooled request and can include time waiting for a pool slot.
 - The health refresh lock requires a cache store with atomic lock support, and the rotation cursor and stale snapshot require that cache to persist between requests.
 - `control.restart`, `control.kill`, console commands, file operations, backups, deployment, public routing, and system LaunchDaemons are intentionally out of scope.

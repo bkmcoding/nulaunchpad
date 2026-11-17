@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
     Alert,
+    Button,
     Card,
     PanelLink,
     Stat,
@@ -9,7 +10,7 @@ import {
     toast,
     useServerResources,
 } from '@pterodactyl/sdk';
-import { Cpu, HardDrive, MemoryStick, Server as ServerIcon } from 'lucide-react';
+import { Cpu, HardDrive, Info, MemoryStick, Server as ServerIcon } from 'lucide-react';
 import { sendPower } from '../api';
 import {
     canPower,
@@ -29,10 +30,12 @@ export function ServerServiceCard({
     service,
     server,
     permissions,
+    onDetails,
 }: {
     service: LaunchpadService;
     server: SdkServer;
     permissions: Record<string, ServicePermissions>;
+    onDetails?: () => void;
 }) {
     const queryClient = useQueryClient();
     const resources = useServerResources(server.attributes.uuid);
@@ -122,6 +125,18 @@ export function ServerServiceCard({
                     <span className="nlp:text-xs nlp:text-muted-foreground">
                         {usage ? `Uptime ${formatUptime(usage.uptime)}` : stateLabel(state)}
                     </span>
+                    {onDetails && (
+                        <Button
+                            isSecondary
+                            size="xsmall"
+                            type="button"
+                            onClick={onDetails}
+                            aria-label={`View details for ${service.label}`}
+                        >
+                            <Info className="nlp:size-3.5" aria-hidden />
+                            Details
+                        </Button>
+                    )}
                     <PanelLink
                         destination={{ to: '/server/$id', params: { id: server.attributes.identifier } }}
                         className="nlp:text-xs nlp:font-medium nlp:text-accent-foreground nlp:underline nlp:underline-offset-4"

@@ -25,7 +25,7 @@ const service: LaunchpadService = {
     allow_private: false,
 };
 
-function renderCard() {
+function renderCard(onDetails?: () => void) {
     const client = new QueryClient({
         defaultOptions: {
             queries: { retry: false },
@@ -41,6 +41,7 @@ function renderCard() {
                 permissions={{
                     [server.attributes.uuid]: { start: true, stop: true },
                 }}
+                onDetails={onDetails}
             />
         </QueryClientProvider>
     );
@@ -65,5 +66,16 @@ describe('ServerServiceCard', () => {
         });
         expect(screen.getByText('Power action failed')).toBeInTheDocument();
         expect(sendPower).toHaveBeenCalledWith(server.attributes.uuid, 'stop');
+    });
+
+    it('opens the read-only details action', async () => {
+        const onDetails = vi.fn();
+        const user = userEvent.setup();
+
+        renderCard(onDetails);
+
+        await user.click(screen.getByRole('button', { name: 'View details for Valheim' }));
+
+        expect(onDetails).toHaveBeenCalledTimes(1);
     });
 });

@@ -3,10 +3,16 @@
 use Illuminate\Support\Facades\Route;
 use NuLaunchpad\Http\Controllers\Agent\AgentOperationController;
 use NuLaunchpad\Http\Controllers\Admin\AgentDiscoveryController;
+use NuLaunchpad\Http\Controllers\Admin\AgentRuntimeController;
 use NuLaunchpad\Http\Controllers\Admin\LaunchpadServiceController;
+use NuLaunchpad\Http\Controllers\Admin\LiteLlmController;
+use NuLaunchpad\Http\Controllers\Admin\ServiceHealthController;
 
 Route::get('/services', [LaunchpadServiceController::class, 'index']);
+Route::get('/services/{service}/litellm', LiteLlmController::class);
+Route::get('/agent/runtime', AgentRuntimeController::class);
 Route::post('/agent/discover', AgentDiscoveryController::class);
+Route::post('/services/{service}/health', ServiceHealthController::class);
 Route::post('/services', [LaunchpadServiceController::class, 'store']);
 Route::put('/services/{service}', [LaunchpadServiceController::class, 'update']);
 Route::delete('/services/{service}', [LaunchpadServiceController::class, 'destroy']);

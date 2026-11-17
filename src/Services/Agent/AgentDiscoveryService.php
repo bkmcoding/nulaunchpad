@@ -109,10 +109,6 @@ final class AgentDiscoveryService
             return null;
         }
 
-        if (($kind === 'http' || $kind === 'launchd') === false) {
-            return null;
-        }
-
         if ($kind === 'http' && array_intersect($supportedActions, ['start', 'stop']) !== []) {
             throw new AgentException('invalid_response', 'The host agent advertised control for an HTTP service.', 502);
         }

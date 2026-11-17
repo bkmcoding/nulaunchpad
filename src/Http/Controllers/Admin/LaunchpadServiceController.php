@@ -6,9 +6,14 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use NuLaunchpad\Models\LaunchpadService;
+use NuLaunchpad\Services\ApiKeyVault;
 
 class LaunchpadServiceController
 {
+    public function __construct(private readonly ApiKeyVault $apiKeyVault)
+    {
+    }
+
     public function index(): JsonResponse
     {
         return new JsonResponse([
@@ -51,6 +56,32 @@ class LaunchpadServiceController
             'label' => ['required', 'string', 'max:100'],
             'kind' => ['required', 'string', 'in:link,pterodactyl,agent'],
             'url' => ['nullable', 'string', 'required_if:kind,link', 'url', 'regex:/^https?:\/\//i', 'max:2048'],
+            'api_auth_mode' => ['nullable', 'string', 'in:none,cloudflare_access_caddy_basic'],
+            'api_key' => ['nullable', 'string', 'max:4096'],
+            'clear_api_key' => ['nullable', 'boolean'],
+            'api_base_url' => [
+                'nullable',
+                'string',
+                'url',
+                'regex:/^https?:\/\//i',
+                'max:2048',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    if (! is_string($value) || trim($value) === '') {
+                        return;
+                    }
+
+                    $parts = parse_url(trim($value));
+                    if (! is_array($parts)
+                        || ! isset($parts['host'])
+                        || ! in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
+                        || isset($parts['user'])
+                        || isset($parts['pass'])
+                        || isset($parts['query'])
+                        || isset($parts['fragment'])) {
+                        $fail('The application API base URL must be an HTTP(S) URL without credentials, a query string, or a fragment.');
+                    }
+                },
+            ],
             'server_uuid' => ['nullable', 'string', 'required_if:kind,pterodactyl', 'uuid', 'exists:servers,uuid'],
             'agent_service_id' => [
                 'nullable',
@@ -75,11 +106,16 @@ class LaunchpadServiceController
      */
     private function normalise(array $data): array
     {
+        $apiKey = $data['api_key'] ?? null;
+        $clearApiKey = (bool) ($data['clear_api_key'] ?? false);
+        unset($data['api_key'], $data['clear_api_key']);
+
         $data['sort_order'] = (int) ($data['sort_order'] ?? 0);
         $data['is_visible'] = (bool) ($data['is_visible'] ?? true);
         $data['allow_private'] = (bool) ($data['allow_private'] ?? false);
+        $data['api_auth_mode'] = $data['api_auth_mode'] ?? 'none';
 
-        foreach (['url', 'server_uuid', 'agent_service_id', 'icon', 'group_label', 'health_url', 'health_expected_status'] as $key) {
+        foreach (['url', 'api_base_url', 'server_uuid', 'agent_service_id', 'icon', 'group_label', 'health_url', 'health_expected_status'] as $key) {
             if (($data[$key] ?? null) === '') {
                 $data[$key] = null;
             }
@@ -96,10 +132,20 @@ class LaunchpadServiceController
             $data['allow_private'] = false;
         } else {
             $data['url'] = null;
+            $data['api_base_url'] = null;
+            $data['api_auth_mode'] = 'none';
             $data['agent_service_id'] = null;
             $data['health_url'] = null;
             $data['health_expected_status'] = null;
             $data['allow_private'] = false;
+        }
+
+        if ($data['kind'] === 'pterodactyl') {
+            $data['api_key_ciphertext'] = null;
+        } elseif (is_string($apiKey) && $apiKey !== '') {
+            $data['api_key_ciphertext'] = $this->apiKeyVault->encrypt($apiKey);
+        } elseif ($clearApiKey) {
+            $data['api_key_ciphertext'] = null;
         }
 
         return $data;
@@ -115,15 +161,20 @@ class LaunchpadServiceController
             'label' => $service->label,
             'kind' => $service->kind,
             'url' => $service->url,
+            'api_base_url' => $service->api_base_url,
+            'api_auth_mode' => $service->api_auth_mode ?: 'none',
             'server_uuid' => $service->server_uuid,
             'agent_service_id' => $service->agent_service_id,
             'icon' => $service->icon,
             'group_label' => $service->group_label,
             'sort_order' => $service->sort_order,
             'is_visible' => (bool) $service->is_visible,
+            'health_enabled' => $service->health_url !== null,
             'health_url' => $service->health_url,
             'health_expected_status' => $service->health_expected_status,
             'allow_private' => (bool) $service->allow_private,
+            'api_key_set' => $service->api_key_ciphertext !== null && $service->api_key_ciphertext !== '',
+            'api_key_masked' => $this->apiKeyVault->mask($service->api_key_ciphertext),
         ];
     }
 }

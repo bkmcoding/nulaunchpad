@@ -29,7 +29,7 @@ import { ServiceDetailDialog } from '../components/ServiceDetailDialog';
 import { HealthBadge } from '../components/HealthBadge';
 import { ServiceForm } from '../components/ServiceForm';
 import {
-    agentOperationLabel,
+    agentOperationBadgeLabel,
     agentOperationTone,
     agentStateLabel,
     agentStateTone,
@@ -330,6 +330,10 @@ export default function AdminLinksScreen() {
                                     {service.kind === 'agent' && (() => {
                                         const runtime = runtimeById.get(service.id);
                                         const operation = runtime?.agent_operation;
+                                        const operationLabel = agentOperationBadgeLabel(
+                                            operation,
+                                            runtime?.agent_state
+                                        );
 
                                         return (
                                             <div className="nlp:mt-2 nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
@@ -340,9 +344,9 @@ export default function AdminLinksScreen() {
                                                     result={runtime?.last_health ?? undefined}
                                                     enabled={runtime?.health_enabled ?? true}
                                                 />
-                                                {operation && (
+                                                {operationLabel && (
                                                     <Badge tone={agentOperationTone(operation)} variant="soft">
-                                                        {agentOperationLabel(operation) || operation.state}
+                                                        {operationLabel}
                                                     </Badge>
                                                 )}
                                             </div>

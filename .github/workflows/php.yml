@@ -69,5 +69,8 @@ jobs:
       - name: Run admin agent runtime tests
         run: php tests/php/admin_agent_runtime_test.php
 
+      - name: Run agent control cache tests
+        run: php tests/php/agent_control_cache_test.php
+
       - name: Run LiteLLM details tests
         run: php tests/php/litellm_test.php

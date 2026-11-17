@@ -114,6 +114,27 @@ describe('AgentControlButtons', () => {
         expect(toast.success).toHaveBeenCalledWith('Unresolved outcome acknowledged.');
     });
 
+    it('closes the confirmation after accepting a stop request', async () => {
+        const user = userEvent.setup();
+        renderControls(service);
+
+        await user.click(screen.getByRole('button', { name: /^stop$/i }));
+        expect(
+            screen.getByRole('dialog', { name: /stop this launchagent/i })
+        ).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Stop service' }));
+
+        await waitFor(() => {
+            expect(sendAgentAction).toHaveBeenCalledWith(9, 'stop');
+        });
+        await waitFor(() => {
+            expect(
+                screen.queryByRole('dialog', { name: /stop this launchagent/i })
+            ).not.toBeInTheDocument();
+        });
+    });
+
     it('reports a failed dispatch and re-enables the action', async () => {
         const user = userEvent.setup();
         vi.mocked(sendAgentAction).mockRejectedValue(

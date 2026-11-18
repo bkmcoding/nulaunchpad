@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   deploy-macos:
-    name: Lint keep-awake plist and scripts
+    name: Check keep-awake plist, scripts and guard
     runs-on: macos-latest
     timeout-minutes: 5
 
@@ -36,3 +36,6 @@ jobs:
             exit 1
           fi
           echo "Checked $count shell script(s)."
+
+      - name: Build keep-awake guard
+        run: deploy/macos/keepawake/build.sh /tmp/keepawake-guard

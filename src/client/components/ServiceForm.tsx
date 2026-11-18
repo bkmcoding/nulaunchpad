@@ -9,8 +9,11 @@ export function ServiceForm({
     servers,
     agentServices,
     agentDiscoveryError,
+    agentDiscoveryLoading,
+    onRetryAgentDiscovery,
     apiKeyMasked,
     errors,
+    errorTitle = 'Check these fields',
     pending,
     editing,
     onChange,
@@ -20,9 +23,12 @@ export function ServiceForm({
     value: ServiceInput;
     servers: SdkServer[];
     agentServices: AgentDiscoveredService[];
-    agentDiscoveryError?: string;
+    agentDiscoveryError?: ReactNode;
+    agentDiscoveryLoading?: boolean;
+    onRetryAgentDiscovery?: () => void;
     apiKeyMasked?: string | null;
     errors: string[];
+    errorTitle?: string;
     pending: boolean;
     editing: boolean;
     onChange: (next: ServiceInput) => void;
@@ -37,10 +43,31 @@ export function ServiceForm({
         value: server.attributes.uuid,
         label: `${server.attributes.name} (${server.attributes.identifier})`,
     }));
-    const agentOptions = agentServices.map((service) => ({
+    const savedAgentServiceId = value.agent_service_id.trim();
+    const discoveredAgentOptions = agentServices.map((service) => ({
         value: service.id,
         label: `${service.name} (${service.state})`,
     }));
+    const savedMappingAdvertised = agentServices.some((service) => service.id === savedAgentServiceId);
+    const savedMappingMissing = savedAgentServiceId !== '' && !savedMappingAdvertised;
+    const showSavedMapping = agent
+        && savedAgentServiceId !== ''
+        && (Boolean(agentDiscoveryLoading) || Boolean(agentDiscoveryError) || agentServices.length === 0);
+    const savedMappingHint = agentDiscoveryError
+        ? 'Discovery is unavailable. This saved mapping will be kept unless you change the service type.'
+        : agentDiscoveryLoading
+            ? 'Checking host agent discovery. This saved mapping will be kept unless you change the service type.'
+            : 'No host agent services are currently advertised. This saved mapping will be kept unless you change the service type.';
+    const comfyUiMapping = agent && savedAgentServiceId === 'comfyui';
+    const agentOptions = savedMappingMissing
+        ? [
+            ...discoveredAgentOptions,
+            {
+                value: savedAgentServiceId,
+                label: `${savedAgentServiceId} (saved mapping, not currently advertised)`,
+            },
+        ]
+        : discoveredAgentOptions;
 
     return (
         <Card
@@ -62,7 +89,7 @@ export function ServiceForm({
                 }}
             >
                 {errors.length > 0 && (
-                    <Alert type="danger" title="Check these fields">
+                    <Alert type="danger" title={errorTitle}>
                         <ul className="nlp:list-disc nlp:pl-5">
                             {errors.map((error) => (
                                 <li key={error}>{error}</li>
@@ -73,7 +100,19 @@ export function ServiceForm({
 
                 {agentDiscoveryError && (
                     <Alert type="warning" title="Host agent discovery is unavailable">
-                        {agentDiscoveryError}
+                        <p>{agentDiscoveryError}</p>
+                        {onRetryAgentDiscovery && (
+                            <Button
+                                isSecondary
+                                size="xsmall"
+                                type="button"
+                                className="nlp:mt-2"
+                                disabled={agentDiscoveryLoading}
+                                onClick={onRetryAgentDiscovery}
+                            >
+                                {agentDiscoveryLoading ? 'Retrying…' : 'Retry discovery'}
+                            </Button>
+                        )}
                     </Alert>
                 )}
 
@@ -116,24 +155,57 @@ export function ServiceForm({
                         </Field>
                     ) : agent ? (
                         <Field
-                            label="Host agent service"
+                            label={showSavedMapping ? 'Current mapping' : 'Host agent service'}
                             htmlFor="nlp-agent-service"
-                            hint="The agent allowlist decides whether this service is health-only or also supports start/stop. Control is root-admin-only."
+                            hint={showSavedMapping
+                                ? savedMappingHint
+                                : 'The agent allowlist decides whether this service is health-only or also supports start/stop. Control is root-admin-only.'}
                         >
-                            <Select
-                                id="nlp-agent-service"
-                                value={value.agent_service_id || null}
-                                placeholder={agentOptions.length ? 'Choose a discovered service' : 'No services discovered'}
-                                disabled={agentOptions.length === 0}
-                                options={agentOptions}
-                                onChange={(next) => {
-                                    const selected = agentServices.find((service) => service.id === String(next));
-                                    patch({
-                                        agent_service_id: String(next),
-                                        ...(value.label.trim() === '' && selected ? { label: selected.name } : {}),
-                                    });
-                                }}
-                            />
+                            {showSavedMapping ? (
+                                <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
+                                    <Input
+                                        id="nlp-agent-service"
+                                        value={savedAgentServiceId}
+                                        readOnly
+                                        className="nlp:min-w-0 nlp:flex-1"
+                                    />
+                                    {onRetryAgentDiscovery && (
+                                        <Button
+                                            isSecondary
+                                            size="xsmall"
+                                            type="button"
+                                            disabled={agentDiscoveryLoading}
+                                            onClick={onRetryAgentDiscovery}
+                                        >
+                                            {agentDiscoveryLoading ? 'Checking…' : 'Retry'}
+                                        </Button>
+                                    )}
+                                </div>
+                            ) : (
+                                <Select
+                                    id="nlp-agent-service"
+                                    value={value.agent_service_id || null}
+                                    placeholder={agentDiscoveryLoading
+                                        ? 'Loading host agent services…'
+                                        : agentOptions.length
+                                            ? 'Choose a discovered service'
+                                            : 'No services discovered'}
+                                    disabled={agentOptions.length === 0 || Boolean(agentDiscoveryLoading)}
+                                    options={agentOptions}
+                                    onChange={(next) => {
+                                        const selected = agentServices.find((service) => service.id === String(next));
+                                        patch({
+                                            agent_service_id: String(next),
+                                            ...(value.label.trim() === '' && selected ? { label: selected.name } : {}),
+                                        });
+                                    }}
+                                />
+                            )}
+                            {!showSavedMapping && savedMappingMissing && (
+                                <p className="nlp:text-xs nlp:text-muted-foreground">
+                                    This saved mapping is not currently advertised. It will be kept unless you choose another service.
+                                </p>
+                            )}
                         </Field>
                     ) : (
                         <Field label="Pterodactyl server" htmlFor="nlp-server">
@@ -152,16 +224,18 @@ export function ServiceForm({
                         <>
                             <div className="nlp:sm:col-span-2">
                                 <Field
-                                    label="Application API base URL"
+                                    label={comfyUiMapping ? 'ComfyUI base URL' : 'Application API base URL'}
                                     htmlFor="nlp-api-base-url"
-                                    hint="Optional public OpenAI-compatible base URL, such as a LiteLLM endpoint. Do not put credentials or a query string in the URL. API keys are stored separately in the encrypted vault below."
+                                    hint={comfyUiMapping
+                                        ? 'Optional public ComfyUI base URL. Details shows the base URL and handoff examples for /upload/image, /prompt, and /ws. Do not put credentials or a query string in the URL. API keys are stored separately in the encrypted vault below.'
+                                        : 'Optional public OpenAI-compatible base URL, such as a LiteLLM endpoint. Do not put credentials or a query string in the URL. API keys are stored separately in the encrypted vault below.'}
                                 >
                                     <Input
                                         id="nlp-api-base-url"
                                         type="url"
                                         value={value.api_base_url}
                                         maxLength={2048}
-                                        placeholder="https://llm.example.com/v1"
+                                        placeholder={comfyUiMapping ? 'https://comfy.example.com' : 'https://llm.example.com/v1'}
                                         onChange={(event) => patch({ api_base_url: event.target.value })}
                                     />
                                 </Field>

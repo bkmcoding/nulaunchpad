@@ -102,7 +102,7 @@ describe('AgentServiceCard', () => {
             },
         });
 
-        expect(screen.getByText('Outcome unknown')).toBeInTheDocument();
+        expect(screen.getByText('Last action: Outcome unknown')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /acknowledge/i })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /start/i })).toBeDisabled();
         expect(screen.getByRole('button', { name: /stop/i })).toBeDisabled();

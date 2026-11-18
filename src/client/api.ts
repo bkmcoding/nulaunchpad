@@ -1,14 +1,20 @@
 import { http } from '@pterodactyl/sdk';
 import type {
+    AccessKeysResponse,
     AdminCatalog,
     AdminServicePayload,
+    CreateAccessKeyPayload,
+    CreateAccessKeyResponse,
     AgentActionType,
     AgentOperation,
     AgentDiscoveryResponse,
     AgentRuntimeResponse,
     HealthResponse,
     LaunchpadCatalog,
+    LiteLlmCreateKeyPayload,
+    LiteLlmCreateKeyResponse,
     LiteLlmDetailsResponse,
+    LiteLlmKeysResponse,
     ServerListResponse,
 } from './types';
 
@@ -91,6 +97,64 @@ export async function getAdminLiteLlmDetails(serviceId: number): Promise<LiteLlm
     );
 
     return data;
+}
+
+export async function getAdminLiteLlmKeys(serviceId: number): Promise<LiteLlmKeysResponse> {
+    const { data } = await http.get<LiteLlmKeysResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/keys`
+    );
+
+    return data;
+}
+
+export async function createAdminLiteLlmKey(
+    serviceId: number,
+    payload: LiteLlmCreateKeyPayload
+): Promise<LiteLlmCreateKeyResponse> {
+    const { data } = await http.post<LiteLlmCreateKeyResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/keys`,
+        payload
+    );
+
+    return data;
+}
+
+export async function revokeAdminLiteLlmKey(
+    serviceId: number,
+    alias: string
+): Promise<void> {
+    await http.delete(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/keys/${encodeURIComponent(alias)}`
+    );
+}
+
+export async function getAdminAccessKeys(serviceId: number): Promise<AccessKeysResponse> {
+    const { data } = await http.get<AccessKeysResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/access-keys`
+    );
+
+    return data;
+}
+
+export async function createAdminAccessKey(
+    serviceId: number,
+    payload: CreateAccessKeyPayload
+): Promise<CreateAccessKeyResponse> {
+    const { data } = await http.post<CreateAccessKeyResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/access-keys`,
+        payload
+    );
+
+    return data;
+}
+
+export async function revokeAdminAccessKey(
+    serviceId: number,
+    keyId: number
+): Promise<void> {
+    await http.delete(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/access-keys/${keyId}`
+    );
 }
 
 export async function sendAgentAction(

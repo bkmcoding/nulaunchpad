@@ -12,6 +12,7 @@ import {
     agentActionDisabledReason,
     agentControlUnavailableLabel,
     agentOperationActive,
+    agentOperationBadgeLabel,
     agentOperationLabel,
     agentOperationTone,
 } from '../logic';
@@ -86,7 +87,7 @@ export function AgentControlButtons({ service }: { service: LaunchpadService }) 
     const startReason = agentActionDisabledReason(service, 'start', operation);
     const stopReason = agentActionDisabledReason(service, 'stop', operation);
     const needsAcknowledgement = operation?.state === 'unknown' && !operation.acknowledged_at;
-    const operationLabel = agentOperationLabel(operation);
+    const operationLabel = agentOperationBadgeLabel(operation, service.agent_state);
     const showActions = Boolean(service.can_control);
     const hint = startReason ?? stopReason;
 

@@ -1,0 +1,38 @@
+name: macOS deploy checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-macos:
+    name: Lint keep-awake plist and scripts
+    runs-on: macos-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Lint launchd plists
+        run: plutil -lint deploy/macos/keepawake/*.plist
+
+      - name: Syntax-check shell scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=0
+          for script in deploy/macos/keepawake/*.sh; do
+            echo "sh -n $script"
+            sh -n "$script"
+            count=$((count + 1))
+          done
+          if [ "$count" -eq 0 ]; then
+            echo "No keep-awake shell scripts found." >&2
+            exit 1
+          fi
+          echo "Checked $count shell script(s)."

@@ -23,6 +23,8 @@ namespace Illuminate\Support\Facades {
 
 namespace {
     require __DIR__ . '/../../src/Services/ApiKeyVault.php';
+    require __DIR__ . '/../../src/Services/LiteLlm/LiteLlmManagedKeyGuard.php';
+    require __DIR__ . '/../../src/Services/Access/AccessKeyGuard.php';
     require __DIR__ . '/../../src/Http/Controllers/Admin/LaunchpadServiceController.php';
 
     $vault = new \NuLaunchpad\Services\ApiKeyVault();

@@ -212,4 +212,80 @@ export interface LiteLlmDetailsResponse {
     admin_url: string | null;
 }
 
+export interface LiteLlmAccessKey {
+    id: number;
+    alias: string;
+    label: string;
+    models: string[];
+    max_budget: number | null;
+    duration: string | null;
+    expires_at: string | null;
+    created_at: string | null;
+    created_by: number | null;
+    revoked_at: string | null;
+    status: 'active' | 'revoked';
+}
+
+export interface LiteLlmKeyManagementStatus {
+    configured: boolean;
+    ready: boolean;
+    message: string | null;
+}
+
+export interface LiteLlmKeysResponse {
+    keys: LiteLlmAccessKey[];
+    management: LiteLlmKeyManagementStatus;
+}
+
+export interface LiteLlmCreateKeyResponse {
+    key: string;
+    access_key: LiteLlmAccessKey;
+}
+
+export interface LiteLlmCreateKeyPayload {
+    label: string;
+    models: string[];
+    duration: string | null;
+    max_budget: number | null;
+}
+
+export interface AccessKey {
+    id: number;
+    provider: string;
+    label: string;
+    client_id: string | null;
+    expires_at: string | null;
+    created_at: string | null;
+    created_by: number | null;
+    revoked_at: string | null;
+    status: 'active' | 'expired' | 'revoked';
+}
+
+export interface AccessKeyProviderStatus {
+    id: string;
+    configured: boolean;
+    ready: boolean;
+    message: string | null;
+}
+
+export interface AccessKeysResponse {
+    keys: AccessKey[];
+    provider: AccessKeyProviderStatus;
+}
+
+export interface AccessKeyCredentials {
+    client_id: string;
+    client_secret: string;
+}
+
+export interface CreateAccessKeyResponse {
+    credentials: AccessKeyCredentials;
+    access_key: AccessKey;
+}
+
+export interface CreateAccessKeyPayload {
+    label: string;
+    duration: string | null;
+}
+
 export type ResourcesByUuid = Record<string, SdkServerResources | undefined>;

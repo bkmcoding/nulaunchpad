@@ -26,9 +26,11 @@ import {
     updateAdminService,
 } from '../api';
 import { ServiceDetailDialog } from '../components/ServiceDetailDialog';
+import { ExtensionSettingsLink } from '../components/ExtensionSettingsLink';
 import { HealthBadge } from '../components/HealthBadge';
 import { ServiceForm } from '../components/ServiceForm';
 import {
+    activeAccessKeysMessage,
     agentOperationBadgeLabel,
     agentOperationTone,
     agentStateLabel,
@@ -48,6 +50,7 @@ export default function AdminLinksScreen() {
     const [editingId, setEditingId] = useState<number | null>(null);
     const [input, setInput] = useState<ServiceInput>(emptyServiceInput);
     const [errors, setErrors] = useState<string[]>([]);
+    const [errorTitle, setErrorTitle] = useState('Check these fields');
     const [deleteTarget, setDeleteTarget] = useState<AdminService | null>(null);
     const [detailId, setDetailId] = useState<number | null>(null);
 
@@ -178,14 +181,19 @@ export default function AdminLinksScreen() {
             setInput(emptyServiceInput());
             setEditingId(null);
             setErrors([]);
+            setErrorTitle('Check these fields');
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'admin-services'] });
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'catalog'] });
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'health'] });
             void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'agent-runtime'] });
         },
         onError: (error) => {
-            setErrors([httpErrorToHuman(error)]);
-            toast.error(httpErrorToHuman(error));
+            const conflict = activeAccessKeysMessage(error);
+            const message = conflict ?? httpErrorToHuman(error);
+
+            setErrorTitle(conflict ? 'Revoke access keys first' : 'Unable to save service');
+            setErrors([message]);
+            toast.error(message);
         },
     });
 
@@ -206,11 +214,13 @@ export default function AdminLinksScreen() {
         const nextErrors = validateServiceInput(input);
 
         if (nextErrors.length > 0) {
+            setErrorTitle('Check these fields');
             setErrors(nextErrors);
             return;
         }
 
         setErrors([]);
+        setErrorTitle('Check these fields');
         save.mutate();
     };
 
@@ -218,6 +228,7 @@ export default function AdminLinksScreen() {
         setEditingId(service.id);
         setInput(serviceInput(service));
         setErrors([]);
+        setErrorTitle('Check these fields');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
@@ -225,6 +236,7 @@ export default function AdminLinksScreen() {
         setEditingId(null);
         setInput(emptyServiceInput());
         setErrors([]);
+        setErrorTitle('Check these fields');
     };
 
     return (
@@ -256,12 +268,13 @@ export default function AdminLinksScreen() {
                 agentRuntime.data.host.enabled ? (
                     <Alert type="warning" title="Host agent unavailable">
                         {agentRuntime.data.host.message || 'The host agent is not reporting runtime state.'}
-                        {' '}Agent entries cannot be started or stopped until it is reachable.
+                        {' '}Agent entries cannot be started or stopped until it is reachable. Open
+                        {' '}<ExtensionSettingsLink /> to review the host agent settings.
                     </Alert>
                 ) : (
                     <p className="nlp:rounded-lg nlp:border nlp:border-dashed nlp:border-border nlp:p-3 nlp:text-sm nlp:text-muted-foreground">
                         Host agent is disabled. Agent entries stay read-only and report no live
-                        health until it is enabled in the extension settings.
+                        health until it is enabled. Open <ExtensionSettingsLink />.
                     </p>
                 )
             )}
@@ -271,9 +284,19 @@ export default function AdminLinksScreen() {
                     value={input}
                     servers={servers.data?.data ?? []}
                     agentServices={agentDiscovery.data?.services ?? []}
-                    agentDiscoveryError={agentDiscovery.isError ? httpErrorToHuman(agentDiscovery.error) : undefined}
+                    agentDiscoveryError={agentDiscovery.isError
+                        ? (
+                            <>
+                                Host agent discovery is unavailable. Saved mappings are preserved. Enable
+                                {' '}the host agent in <ExtensionSettingsLink />, then retry.
+                            </>
+                        )
+                        : undefined}
+                    agentDiscoveryLoading={agentDiscovery.isLoading}
+                    onRetryAgentDiscovery={() => void agentDiscovery.refetch()}
                     apiKeyMasked={editingService?.api_key_masked}
                     errors={errors}
+                    errorTitle={errorTitle}
                     pending={save.isPending}
                     editing={editingId !== null}
                     onChange={setInput}
@@ -424,6 +447,7 @@ export default function AdminLinksScreen() {
                 liteLlmRefreshing={liteLlm.isFetching}
                 liteLlmError={liteLlm.isError ? httpErrorToHuman(liteLlm.error) : null}
                 onLiteLlmRefresh={() => void liteLlm.refetch()}
+                showAccessKeys
                 onClose={() => setDetailId(null)}
             />
         </PageContentBlock>

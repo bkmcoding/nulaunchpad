@@ -105,13 +105,17 @@ namespace {
     require __DIR__.'/../../src/Services/ApiKeyVault.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmResponse.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmTransport.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyException.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmGatewayService.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyService.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LiteLlmController.php';
 
     use NuLaunchpad\Http\Controllers\Admin\LiteLlmController;
     use NuLaunchpad\Models\LaunchpadService;
     use NuLaunchpad\Services\ApiKeyVault;
     use NuLaunchpad\Services\LiteLlm\LiteLlmGatewayService;
+    use NuLaunchpad\Services\LiteLlm\LiteLlmKeyException;
+    use NuLaunchpad\Services\LiteLlm\LiteLlmKeyService;
     use NuLaunchpad\Services\LiteLlm\LiteLlmResponse;
     use NuLaunchpad\Services\LiteLlm\LiteLlmTransport;
     use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
@@ -128,7 +132,7 @@ namespace {
 
     final class FakeLiteLlmTransport implements LiteLlmTransport
     {
-        /** @var list<array{base: string, key: string}> */
+        /** @var list<array{base: string, key: string, method: string, path: string, payload: array<string, mixed>|null}> */
         public array $calls = [];
 
         /** @var list<LiteLlmResponse> */
@@ -136,9 +140,22 @@ namespace {
 
         public function getModels(string $baseUrl, string $apiKey): LiteLlmResponse
         {
+            return $this->request('GET', $baseUrl, '/v1/models', $apiKey);
+        }
+
+        public function request(
+            string $method,
+            string $baseUrl,
+            string $path,
+            string $apiKey,
+            ?array $payload = null,
+        ): LiteLlmResponse {
             $this->calls[] = [
                 'base' => $baseUrl,
                 'key' => $apiKey,
+                'method' => $method,
+                'path' => $path,
+                'payload' => $payload,
             ];
 
             return array_shift($this->responses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
@@ -183,6 +200,7 @@ namespace {
         ExtensionSettingsRegistry::$settings = [
             'litellm_base_url' => $base,
             'litellm_admin_url' => 'http://127.0.0.1:4000/ui',
+            'litellm_management_key' => 'sk-management-secret',
         ];
     }
 
@@ -207,6 +225,43 @@ namespace {
             new ApiKeyVault(),
             $rootAdmin,
         );
+    }
+
+    function keyService(FakeLiteLlmTransport $transport): LiteLlmKeyService
+    {
+        return new LiteLlmKeyService($transport);
+    }
+
+    function createKey(
+        FakeLiteLlmTransport $transport,
+        LaunchpadService $service,
+        string $label = 'Local chat',
+        array $models = ['local-llm'],
+        ?string $duration = '30d',
+        ?float $budget = 5.0,
+    ): array {
+        return keyService($transport)->create(
+            $service,
+            settings(),
+            $label,
+            $models,
+            $duration,
+            $budget,
+        );
+    }
+
+    function assertKeyException(callable $callback, string $code, int $status): LiteLlmKeyException
+    {
+        try {
+            $callback();
+        } catch (LiteLlmKeyException $exception) {
+            assertSame($code, $exception->errorCode);
+            assertSame($status, $exception->status);
+
+            return $exception;
+        }
+
+        throw new RuntimeException('expected a LiteLlmKeyException');
     }
 
     test('valid model list produces aliases and readiness', function (): void {
@@ -334,6 +389,205 @@ namespace {
         assertSame(200, $response->getStatusCode());
         assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
         assertSame(['local-llm'], $response->getData(true)['models'] ?? null);
+    });
+
+    test('key management status probes the scoped management key', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, '{}', 2);
+
+        $status = keyService($transport)->status(settings());
+
+        assertSame(true, $status['configured']);
+        assertSame(true, $status['ready']);
+        assertSame(null, $status['message']);
+        assertSame('GET', $transport->calls[0]['method']);
+        assertSame('/key/list?size=1', $transport->calls[0]['path']);
+        assertSame('sk-management-secret', $transport->calls[0]['key']);
+    });
+
+    test('missing management key produces a setup state without an outbound request', function (): void {
+        resetState();
+        ExtensionSettingsRegistry::$settings = ['litellm_base_url' => 'http://host.docker.internal:4000'];
+        $transport = new FakeLiteLlmTransport();
+
+        $status = keyService($transport)->status(settings());
+
+        assertSame(false, $status['configured']);
+        assertSame(false, $status['ready']);
+        assertTrue(str_contains((string) $status['message'], 'litellm_management_key'), 'missing setup message');
+        assertSame([], $transport->calls);
+    });
+
+    test('rejected management keys are reported as not ready', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(403, '{}', 2);
+
+        $status = keyService($transport)->status(settings());
+
+        assertSame(true, $status['configured']);
+        assertSame(false, $status['ready']);
+        assertTrue(str_contains((string) $status['message'], 'management key'), 'forbidden setup message');
+        assertTrue(! str_contains(json_encode($status, JSON_THROW_ON_ERROR), 'sk-management-secret'), 'management key leaked');
+    });
+
+    test('key creation sends a scoped payload and returns the secret once', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, json_encode([
+            'key' => 'sk-created-once',
+            'expires' => '2026-12-17T00:00:00Z',
+        ], JSON_THROW_ON_ERROR), 3);
+
+        $created = createKey($transport, service(), 'Local chat', ['local-llm'], '30d', 5.0);
+
+        assertSame('sk-created-once', $created['key']);
+        assertSame('2026-12-17 00:00:00', $created['expires_at']);
+        assertTrue(str_starts_with($created['alias'], 'nulaunchpad-8-local-chat-'), 'alias prefix');
+        assertSame(1, count($transport->calls));
+        assertSame('/key/generate', $transport->calls[0]['path']);
+        assertSame('POST', $transport->calls[0]['method']);
+        assertSame('sk-management-secret', $transport->calls[0]['key']);
+        assertSame('llm_api', $transport->calls[0]['payload']['key_type']);
+        assertSame(['local-llm'], $transport->calls[0]['payload']['models']);
+        assertSame('30d', $transport->calls[0]['payload']['duration']);
+        assertSame(5.0, $transport->calls[0]['payload']['max_budget']);
+        assertSame('nulaunchpad', $transport->calls[0]['payload']['metadata']['managed_by']);
+        assertSame(8, $transport->calls[0]['payload']['metadata']['service_id']);
+    });
+
+    test('generated aliases are unique, prefixed, and valid for their service', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, '{"key":"sk-one"}', 1);
+        $transport->responses[] = new LiteLlmResponse(200, '{"key":"sk-two"}', 1);
+
+        $service = service();
+        $keys = keyService($transport);
+        $first = createKey($transport, $service);
+        $second = createKey($transport, $service);
+
+        assertTrue(str_starts_with($first['alias'], 'nulaunchpad-8-'), 'first alias prefix');
+        assertTrue(str_starts_with($second['alias'], 'nulaunchpad-8-'), 'second alias prefix');
+        assertTrue($first['alias'] !== $second['alias'], 'aliases should be unique');
+        assertTrue(strlen($first['alias']) <= 128, 'alias should fit the index column');
+        assertTrue($keys->isManagedAlias($first['alias'], 8), 'generated alias should be valid');
+        assertTrue(! $keys->isManagedAlias($first['alias'], 9), 'alias must belong to its service');
+        assertTrue(! $keys->isManagedAlias($keys->aliasPrefix(8).'', 8), 'empty suffix must be rejected');
+        assertTrue(! $keys->isManagedAlias($keys->aliasPrefix(8).'../other', 8), 'path-like suffix must be rejected');
+        assertTrue(! $keys->isManagedAlias($keys->aliasPrefix(8).'UPPER', 8), 'non-lowercase suffix must be rejected');
+        assertTrue(! $keys->isManagedAlias($keys->aliasPrefix(8).str_repeat('a', 120), 8), 'oversized suffix must be rejected');
+    });
+
+    test('managed aliases reject leading, trailing, and repeated hyphens', function (): void {
+        resetState();
+        $keys = keyService(new FakeLiteLlmTransport());
+        $prefix = $keys->aliasPrefix(8);
+
+        assertTrue($keys->isManagedAlias($prefix.'local-chat-abcdef12', 8), '8-hex suffix should be accepted');
+        assertTrue($keys->isManagedAlias($prefix.'local-chat-abcdef1234567890', 8), '16-hex suffix should be accepted');
+        assertTrue($keys->isManagedAlias($prefix.'a', 8), 'single-segment suffix should be accepted');
+        assertTrue($keys->isManagedAlias($prefix.'a1-b2-c3', 8), 'multi-segment suffix should be accepted');
+
+        assertTrue(! $keys->isManagedAlias($prefix.'-local-chat-abcdef12', 8), 'leading hyphen must be rejected');
+        assertTrue(! $keys->isManagedAlias($prefix.'local-chat-abcdef12-', 8), 'trailing hyphen must be rejected');
+        assertTrue(! $keys->isManagedAlias($prefix.'local--chat-abcdef12', 8), 'repeated hyphens must be rejected');
+        assertTrue(! $keys->isManagedAlias($prefix.'-', 8), 'a bare hyphen must be rejected');
+
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, '{"key":"sk-generated"}', 1);
+
+        $created = createKey($transport, service());
+
+        assertTrue($keys->isManagedAlias($created['alias'], 8), 'generated alias should satisfy the tightened validator');
+        assertTrue(
+            preg_match('/[0-9a-f]{16}$/', $created['alias']) === 1,
+            'generated alias should use a 16-hex suffix',
+        );
+    });
+
+    test('truncated labels do not leave a trailing alias hyphen', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, '{"key":"sk-one"}', 1);
+
+        $created = createKey($transport, service(), str_repeat('a', 39).' b');
+
+        assertTrue(! str_contains($created['alias'], '--'), 'alias should not contain a double hyphen');
+        assertTrue(keyService($transport)->isManagedAlias($created['alias'], 8), 'trimmed alias should remain valid');
+    });
+
+    test('key creation maps auth failures and malformed responses without leaking the secret', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(401, '{}', 1);
+
+        $auth = assertKeyException(
+            fn () => createKey($transport, service()),
+            'key_management_forbidden',
+            422,
+        );
+        assertTrue(! str_contains($auth->getMessage(), 'sk-management-secret'), 'management key leaked');
+
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, '{"ok":true}', 1);
+
+        $malformed = assertKeyException(
+            fn () => createKey($transport, service()),
+            'invalid_response',
+            502,
+        );
+        assertTrue(! str_contains($malformed->getMessage(), 'sk-'), 'unexpected secret material in an error');
+    });
+
+    test('duplicate aliases are reported without retrying', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(400, json_encode([
+            'error' => [
+                'message' => "Key with alias 'nulaunchpad-8-local-chat-1234abcd' already exists. Unique key aliases across all keys are required.",
+                'type' => 'bad_request_error',
+                'param' => 'key_alias',
+                'code' => '400',
+            ],
+        ], JSON_THROW_ON_ERROR), 2);
+
+        $exception = assertKeyException(
+            fn () => createKey($transport, service()),
+            'duplicate_alias',
+            409,
+        );
+
+        assertTrue(str_contains($exception->getMessage(), 'already has a key'), 'duplicate message');
+        assertTrue(! str_contains($exception->getMessage(), 'sk-management-secret'), 'management key leaked');
+        assertSame(1, count($transport->calls));
+    });
+
+    test('key revocation reports already-deleted aliases accurately', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(404, '{}', 1);
+
+        $result = keyService($transport)->revoke('nulaunchpad-8-local-chat-abcd', settings());
+
+        assertSame(true, $result['revoked']);
+        assertSame(true, $result['already_revoked']);
+        assertSame('/key/delete', $transport->calls[0]['path']);
+        assertSame(['nulaunchpad-8-local-chat-abcd'], $transport->calls[0]['payload']['key_aliases']);
+    });
+
+    test('key revocation maps server failures', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(500, '{}', 1);
+
+        $exception = assertKeyException(
+            fn () => keyService($transport)->revoke('nulaunchpad-8-local-chat-abcd', settings()),
+            'gateway_error',
+            502,
+        );
+        assertTrue(! str_contains($exception->getMessage(), 'sk-management-secret'), 'management key leaked');
     });
 
     if ($failures !== []) {

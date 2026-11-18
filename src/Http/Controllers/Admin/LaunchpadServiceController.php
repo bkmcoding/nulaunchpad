@@ -6,12 +6,17 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use NuLaunchpad\Models\LaunchpadService;
+use NuLaunchpad\Services\Access\AccessKeyGuard;
 use NuLaunchpad\Services\ApiKeyVault;
+use NuLaunchpad\Services\LiteLlm\LiteLlmManagedKeyGuard;
 
 class LaunchpadServiceController
 {
-    public function __construct(private readonly ApiKeyVault $apiKeyVault)
-    {
+    public function __construct(
+        private readonly ApiKeyVault $apiKeyVault,
+        private readonly LiteLlmManagedKeyGuard $managedKeys = new LiteLlmManagedKeyGuard(),
+        private readonly AccessKeyGuard $accessKeys = new AccessKeyGuard(),
+    ) {
     }
 
     public function index(): JsonResponse
@@ -35,13 +40,55 @@ class LaunchpadServiceController
 
     public function update(Request $request, LaunchpadService $service): JsonResponse
     {
-        $service->update($this->normalise($request->validate($this->rules($service))));
+        $data = $this->normalise($request->validate($this->rules($service)));
+        $mappingChanged = $this->managedKeys->mappingChanged(
+            ['kind' => $service->kind, 'agent_service_id' => $service->agent_service_id],
+            ['kind' => $data['kind'], 'agent_service_id' => $data['agent_service_id'] ?? null],
+        );
+
+        if ($mappingChanged && $this->managedKeys->hasActiveForService($service->id)) {
+            return new JsonResponse([
+                'error' => [
+                    'code' => 'active_litellm_keys',
+                    'message' => 'Revoke this service\'s managed LiteLLM access keys before changing its kind or agent mapping.',
+                ],
+            ], 409, ['Cache-Control' => 'no-store, private']);
+        }
+
+        if ($mappingChanged && $this->accessKeys->hasActiveForService($service->id)) {
+            return new JsonResponse([
+                'error' => [
+                    'code' => 'active_access_keys',
+                    'message' => 'Revoke this service\'s access keys, including expired keys, before changing its kind or agent mapping.',
+                ],
+            ], 409, ['Cache-Control' => 'no-store, private']);
+        }
+
+        $service->update($data);
 
         return new JsonResponse(['service' => $this->present($service->refresh())]);
     }
 
     public function destroy(LaunchpadService $service): JsonResponse
     {
+        if ($this->managedKeys->hasActiveForService($service->id)) {
+            return new JsonResponse([
+                'error' => [
+                    'code' => 'active_litellm_keys',
+                    'message' => 'Revoke this service\'s managed LiteLLM access keys before removing it.',
+                ],
+            ], 409, ['Cache-Control' => 'no-store, private']);
+        }
+
+        if ($this->accessKeys->hasActiveForService($service->id)) {
+            return new JsonResponse([
+                'error' => [
+                    'code' => 'active_access_keys',
+                    'message' => 'Revoke this service\'s access keys, including expired keys, before removing it.',
+                ],
+            ], 409, ['Cache-Control' => 'no-store, private']);
+        }
+
         $service->delete();
 
         return new JsonResponse(null, 204);

@@ -1,4 +1,4 @@
-import { createContext, useContext, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { vi } from 'vitest';
 import { Globe } from 'lucide-react';
 
@@ -198,23 +198,65 @@ function DialogRoot({
     description,
     children,
     onClose,
+    hideCloseIcon,
+    preventExternalClose,
 }: {
     open: boolean;
     title?: string;
     description?: string;
     children?: ReactNode;
     onClose?: () => void;
+    hideCloseIcon?: boolean;
+    preventExternalClose?: boolean;
 }) {
+    useEffect(() => {
+        if (!open || preventExternalClose) {
+            return;
+        }
+
+        const handleEscape = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                onClose?.();
+            }
+        };
+
+        document.addEventListener('keydown', handleEscape);
+
+        return () => document.removeEventListener('keydown', handleEscape);
+    }, [open, preventExternalClose, onClose]);
+
     if (!open) {
         return null;
     }
 
     return (
-        <div role="dialog" aria-label={title}>
-            <h2>{title}</h2>
-            {description && <p>{description}</p>}
-            {children}
-            <button type="button" onClick={onClose}>Close</button>
+        <div
+            role="dialog"
+            aria-label={title}
+            data-prevent-external-close={preventExternalClose ? 'true' : undefined}
+            data-hide-close-icon={hideCloseIcon ? 'true' : undefined}
+        >
+            <div data-testid="dialog-scroll-body" style={{ overflowY: 'auto' }}>
+                <h2 data-part="title">{title}</h2>
+                {description && <p>{description}</p>}
+                {children}
+            </div>
+            <button
+                type="button"
+                aria-label={`Dismiss ${title ?? 'dialog'}`}
+                onClick={() => {
+                    if (!preventExternalClose) {
+                        onClose?.();
+                    }
+                }}
+            >
+                Outside
+            </button>
+            {!hideCloseIcon && (
+                <button type="button" aria-label={`Close ${title ?? 'dialog'}`} onClick={onClose}>
+                    Close
+                </button>
+            )}
         </div>
     );
 }

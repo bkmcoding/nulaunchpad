@@ -9,12 +9,27 @@ final class CurlLiteLlmTransport implements LiteLlmTransport
 
     public function getModels(string $baseUrl, string $apiKey): LiteLlmResponse
     {
+        return $this->request('GET', $baseUrl, '/v1/models', $apiKey);
+    }
+
+    public function request(
+        string $method,
+        string $baseUrl,
+        string $path,
+        string $apiKey,
+        ?array $payload = null,
+    ): LiteLlmResponse {
         if (! function_exists('curl_init')) {
             return new LiteLlmResponse(0, '', 0, 'curl_unavailable');
         }
 
         if (! defined('CURLOPT_RESOLVE')) {
             return new LiteLlmResponse(0, '', 0, 'curl_resolve_unavailable');
+        }
+
+        $method = strtoupper($method);
+        if (! in_array($method, ['GET', 'POST'], true) || ! str_starts_with($path, '/')) {
+            return new LiteLlmResponse(0, '', 0, 'invalid_request');
         }
 
         if ($apiKey === '' || preg_match('/[\r\n]/', $apiKey)) {
@@ -42,7 +57,7 @@ final class CurlLiteLlmTransport implements LiteLlmTransport
             return new LiteLlmResponse(0, '', 0, 'blocked_target');
         }
 
-        $url = rtrim($baseUrl, '/').'/v1/models';
+        $url = rtrim($baseUrl, '/').$path;
         $body = '';
         $tooLarge = false;
         $startedAt = microtime(true);
@@ -52,7 +67,11 @@ final class CurlLiteLlmTransport implements LiteLlmTransport
             return new LiteLlmResponse(0, '', 0, 'curl_unavailable');
         }
 
-        curl_setopt_array($handle, [
+        $headers = [
+            'Accept: application/json',
+            'Authorization: Bearer '.$apiKey,
+        ];
+        $options = [
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_MAXREDIRS => 0,
             CURLOPT_CONNECTTIMEOUT_MS => min(2000, self::TIMEOUT_MS),
@@ -61,10 +80,6 @@ final class CurlLiteLlmTransport implements LiteLlmTransport
             CURLOPT_NOPROXY => '*',
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_HTTPHEADER => [
-                'Accept: application/json',
-                'Authorization: Bearer '.$apiKey,
-            ],
             CURLOPT_USERAGENT => 'NuLaunchpad/1.0',
             CURLOPT_RESOLVE => [sprintf('%s:%d:%s', $host, $port, $ip)],
             CURLOPT_WRITEFUNCTION => static function ($curl, string $chunk) use (&$body, &$tooLarge): int {
@@ -78,7 +93,24 @@ final class CurlLiteLlmTransport implements LiteLlmTransport
 
                 return strlen($chunk);
             },
-        ]);
+        ];
+
+        if ($method === 'POST') {
+            try {
+                $encoded = json_encode($payload ?? [], JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                curl_close($handle);
+
+                return new LiteLlmResponse(0, '', 0, 'invalid_payload');
+            }
+
+            $headers[] = 'Content-Type: application/json';
+            $options[CURLOPT_POST] = true;
+            $options[CURLOPT_POSTFIELDS] = $encoded;
+        }
+
+        $options[CURLOPT_HTTPHEADER] = $headers;
+        curl_setopt_array($handle, $options);
 
         $executed = curl_exec($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);

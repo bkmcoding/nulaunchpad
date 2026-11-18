@@ -5,9 +5,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import AdminLinksScreen from '../src/client/screens/AdminLinksScreen';
 import type { AdminService } from '../src/client/types';
 import {
+    createAdminAccessKey,
+    createAdminLiteLlmKey,
     createAdminService,
     deleteAdminService,
+    getAdminLiteLlmKeys,
+    revokeAdminAccessKey,
+    revokeAdminLiteLlmKey,
     getAdminLiteLlmDetails,
+    getAdminAccessKeys,
     getAdminServices,
     getAgentDiscovery,
     getAgentRuntime,
@@ -22,6 +28,12 @@ import {
 vi.mock('../src/client/api', () => ({
     getAdminServices: vi.fn(),
     getAdminLiteLlmDetails: vi.fn(),
+    getAdminLiteLlmKeys: vi.fn(),
+    createAdminLiteLlmKey: vi.fn(),
+    revokeAdminLiteLlmKey: vi.fn(),
+    getAdminAccessKeys: vi.fn(),
+    createAdminAccessKey: vi.fn(),
+    revokeAdminAccessKey: vi.fn(),
     getAgentDiscovery: vi.fn(),
     getAgentRuntime: vi.fn(),
     getServers: vi.fn(),
@@ -78,6 +90,14 @@ const agentService: AdminService = {
     api_auth_mode: 'none',
 };
 
+const comfyAgentService: AdminService = {
+    ...agentService,
+    id: 10,
+    label: 'ComfyUI agent',
+    agent_service_id: 'comfyui',
+    api_auth_mode: 'cloudflare_access_caddy_basic',
+};
+
 function renderScreen() {
     const client = new QueryClient({
         defaultOptions: {
@@ -106,6 +126,49 @@ beforeEach(() => {
         models: ['local-llm', 'local-tts'],
         admin_url: 'http://127.0.0.1:4000/ui',
     });
+    vi.mocked(getAdminLiteLlmKeys).mockResolvedValue({
+        keys: [],
+        management: { configured: true, ready: true, message: null },
+    });
+    vi.mocked(getAdminAccessKeys).mockResolvedValue({
+        keys: [],
+        provider: { id: 'cloudflare_access', configured: true, ready: true, message: null },
+    });
+    vi.mocked(createAdminAccessKey).mockResolvedValue({
+        credentials: {
+            client_id: 'client-id.access',
+            client_secret: 'client-secret-once',
+        },
+        access_key: {
+            id: 1,
+            provider: 'cloudflare_access',
+            label: 'Test client',
+            client_id: 'client-id.access',
+            expires_at: null,
+            created_at: '2026-11-18T00:00:00Z',
+            created_by: 1,
+            revoked_at: null,
+            status: 'active',
+        },
+    });
+    vi.mocked(revokeAdminAccessKey).mockResolvedValue(undefined);
+    vi.mocked(createAdminLiteLlmKey).mockResolvedValue({
+        key: 'sk-admin-test',
+        access_key: {
+            id: 1,
+            alias: 'nulaunchpad-8-local-chat-1234abcd',
+            label: 'Local chat',
+            models: ['local-llm'],
+            max_budget: null,
+            duration: null,
+            expires_at: null,
+            created_at: '2026-11-17T00:00:00Z',
+            created_by: 1,
+            revoked_at: null,
+            status: 'active',
+        },
+    });
+    vi.mocked(revokeAdminLiteLlmKey).mockResolvedValue(undefined);
     vi.mocked(getAgentDiscovery).mockResolvedValue({
         host: {
             api_version: '1.1',
@@ -255,6 +318,46 @@ describe('AdminLinksScreen', () => {
                 })
             );
         });
+    });
+
+    it('shows revoke-first guidance when a mapping update is blocked by active keys', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminServices).mockResolvedValue({ services: [agentService] });
+        vi.mocked(updateAdminService).mockRejectedValue({
+            response: {
+                data: {
+                    error: {
+                        code: 'active_litellm_keys',
+                        message: 'Revoke this service\'s managed LiteLLM access keys before changing its kind or agent mapping.',
+                    },
+                },
+            },
+        });
+        renderScreen();
+
+        await user.click(await screen.findByRole('button', { name: 'Edit LiteLLM agent' }));
+        await user.selectOptions(screen.getByLabelText('Type'), 'link');
+        await user.type(screen.getByLabelText('URL'), 'https://llm.example.test');
+        await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+        expect(await screen.findByText('Revoke access keys first')).toBeInTheDocument();
+        expect(screen.getByText(
+            'This service has active managed LiteLLM access keys. Revoke them in LiteLLM Details → Access keys, then change the service type or agent mapping.'
+        )).toBeInTheDocument();
+        expect(updateAdminService).toHaveBeenCalledWith(8, expect.objectContaining({ kind: 'link' }));
+    });
+
+    it('uses ComfyUI-specific API hints when editing a ComfyUI mapping', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminServices).mockResolvedValue({ services: [comfyAgentService] });
+        renderScreen();
+
+        await user.click(await screen.findByRole('button', { name: 'Edit ComfyUI agent' }));
+
+        expect(screen.getByLabelText('ComfyUI base URL')).toBeInTheDocument();
+        expect(screen.getByPlaceholderText('https://comfy.example.com')).toBeInTheDocument();
+        expect(screen.getByText(/Details shows the base URL and handoff examples/)).toBeInTheDocument();
+        expect(screen.queryByText(/OpenAI-compatible base URL/)).not.toBeInTheDocument();
     });
 
     it('opens read-only details without entering edit mode', async () => {
@@ -762,6 +865,8 @@ describe('AdminLinksScreen', () => {
         renderScreen();
 
         expect(await screen.findByText(/Agent entries stay read-only/)).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /Admin.*Extensions.*NuLaunchpad.*Settings/ }))
+            .toHaveAttribute('href', '/panel/extensions');
         expect(screen.queryByText('Host agent unavailable')).not.toBeInTheDocument();
     });
 
@@ -792,6 +897,44 @@ describe('AdminLinksScreen', () => {
 
         expect(await screen.findByText('Host agent unavailable')).toBeInTheDocument();
         expect(screen.getByText(/Set the host agent HTTPS origin/)).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /Admin.*Extensions.*NuLaunchpad.*Settings/ }))
+            .toHaveAttribute('href', '/panel/extensions');
+    });
+
+    it('preserves a saved agent mapping when discovery is unavailable', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminServices).mockResolvedValue({ services: [agentService] });
+        vi.mocked(getAgentDiscovery).mockRejectedValue(new Error('Request failed with status code 403'));
+        renderScreen();
+
+        await user.click(await screen.findByRole('button', { name: 'Edit LiteLLM agent' }));
+
+        expect(await screen.findByLabelText('Current mapping')).toHaveValue('litellm');
+        expect(await screen.findByText(/Saved mappings are preserved/)).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /Admin.*Extensions.*NuLaunchpad.*Settings/ }))
+            .toHaveAttribute('href', '/panel/extensions');
+        expect(screen.queryByText(/Request failed with status code 403/)).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+        await waitFor(() => {
+            expect(updateAdminService).toHaveBeenCalledWith(
+                8,
+                expect.objectContaining({ agent_service_id: 'litellm' })
+            );
+        });
+    });
+
+    it('shows a saved mapping without claiming discovery is unavailable when no services are advertised', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminServices).mockResolvedValue({ services: [agentService] });
+        renderScreen();
+
+        await user.click(await screen.findByRole('button', { name: 'Edit LiteLLM agent' }));
+
+        expect(await screen.findByLabelText('Current mapping')).toHaveValue('litellm');
+        expect(await screen.findByText(/No host agent services are currently advertised/)).toBeInTheDocument();
+        expect(screen.queryByText(/Discovery is unavailable/)).not.toBeInTheDocument();
     });
 
     it('creates a read-only host agent mapping from discovery', async () => {

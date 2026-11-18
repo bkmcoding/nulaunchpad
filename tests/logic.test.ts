@@ -7,6 +7,7 @@ import {
     agentOperationBadgeLabel,
     agentOperationLabel,
     canPower,
+    comfyUiEndpoints,
     completeHealthResults,
     emptyServiceInput,
     fallbackPermissions,
@@ -430,6 +431,30 @@ describe('formatting and admin payloads', () => {
         expect(safeDisplayUrl('https://user:pass@example.test:8443/app?token=secret#frag'))
             .toBe('https://example.test:8443/app');
         expect(safeDisplayUrl('not a url')).toBeNull();
+    });
+
+    it('builds ComfyUI endpoints without adding an OpenAI /v1 suffix', () => {
+        expect(comfyUiEndpoints('https://comfy.example.test')).toEqual({
+            base: 'https://comfy.example.test',
+            upload: 'https://comfy.example.test/upload/image',
+            prompt: 'https://comfy.example.test/prompt',
+            websocket: 'wss://comfy.example.test/ws',
+        });
+        expect(comfyUiEndpoints('http://127.0.0.1:8188/')).toEqual({
+            base: 'http://127.0.0.1:8188',
+            upload: 'http://127.0.0.1:8188/upload/image',
+            prompt: 'http://127.0.0.1:8188/prompt',
+            websocket: 'ws://127.0.0.1:8188/ws',
+        });
+        expect(comfyUiEndpoints('https://comfy.example.test/api/')).toEqual({
+            base: 'https://comfy.example.test/api',
+            upload: 'https://comfy.example.test/api/upload/image',
+            prompt: 'https://comfy.example.test/api/prompt',
+            websocket: 'wss://comfy.example.test/api/ws',
+        });
+        expect(comfyUiEndpoints('https://user:pass@comfy.example.test')).toBeNull();
+        expect(comfyUiEndpoints('https://comfy.example.test?token=secret')).toBeNull();
+        expect(comfyUiEndpoints(null)).toBeNull();
     });
 
     it('validates the public application base URL and carries it into the admin payload', () => {

@@ -53,17 +53,17 @@ Catalog rows live in `ext_nulaunchpad_services`:
 
 - `link`: label, URL, optional public application API base URL, per-entry API authentication mode, and an optional encrypted API key, plus optional icon/group/sort order, optional health URL and expected HTTP status.
 - `pterodactyl`: label/icon and a server UUID. The URL and health are derived from the Panel server.
-- `agent`: label/icon and an `agent_service_id` discovered from the private host agent. The agent mapping is unique, requires `agent_enabled`, and has no power fields. Advertised `health`, `start`, and `stop` actions come from the agent allowlist; the browser never receives the agent URL, label, plist path, or key. An optional public application API base URL can be attached to expose copyable LiteLLM/OpenAI-compatible endpoints; it is not the private agent URL and must not contain credentials or a query string. Each entry also has an API authentication mode. Setting it to **Cloudflare Access + Caddy Basic** adds the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers plus Caddy Basic authentication to the copy examples. The current `llm.bkmcoding.com` gateway uses that mode explicitly; no hostname is special-cased. Entries left on the default endpoint-specific mode show generic guidance without assuming an auth scheme. Cloudflare Access and Caddy Basic credentials remain placeholders and are not stored.
+- `agent`: label/icon and an `agent_service_id` discovered from the private host agent. The agent mapping is unique, requires `agent_enabled`, and has no power fields. Advertised `health`, `start`, and `stop` actions come from the agent allowlist; the browser never receives the agent URL, label, plist path, or key. An optional public application API base URL can be attached to expose copyable endpoints: LiteLLM/OpenAI-compatible paths for other agent services, or ComfyUI base/upload/prompt/WebSocket paths for a `comfyui` entry; it is not the private agent URL and must not contain credentials or a query string. Each entry also has an API authentication mode. Setting it to **Cloudflare Access + Caddy Basic** adds the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers plus Caddy Basic authentication to the copy examples. The current `llm.bkmcoding.com` gateway uses that mode explicitly; no hostname is special-cased. Entries left on the default endpoint-specific mode show generic guidance without assuming an auth scheme. Cloudflare Access and Caddy Basic credentials remain placeholders and are not stored.
 
-The optional API key is stored as ciphertext using the Panel's `APP_KEY`; the database never stores the plaintext. The admin API exposes only `api_key_set` and the fixed mask `••••••••`, never the raw key after saving. Leaving the key field blank while editing keeps the stored key; **Remove stored API key** deletes it. The key is used only by the server-side read-only LiteLLM Details request (`GET /v1/models`) for an agent entry mapped to `litellm`; it is never sent to the browser, logged, or used for provisioning or power actions.
+The optional API key is stored as ciphertext using the Panel's `APP_KEY`; the database never stores the plaintext. The admin API exposes only `api_key_set` and the fixed mask `••••••••`, never the raw key after saving. Leaving the key field blank while editing keeps the stored key; **Remove stored API key** deletes it. The key is used only by the server-side read-only LiteLLM Details request (`GET /v1/models`) for an agent entry mapped to `litellm`; it is never sent to the browser, logged, or used for provisioning or power actions. Access-key management uses a separate, scoped LiteLLM management credential from the extension settings; it is never reused as a client key or exposed through this API.
 
 Regular users see all visible external links, but only Pterodactyl entries for servers they can access as owner, subuser, or root administrator. Unavailable/server-deleted entries are filtered out by the backend.
 
-The full Launchpad and the admin Configured services list expose a Details dialog for every visible entry. It shows sanitized metadata, the latest health result where available, Pterodactyl resource state, and host-agent state/operation information without exposing health targets, agent credentials, raw keys, plist paths, or commands. Admin Details additionally shows the masked API-key value when one is stored; the public Launchpad never receives the key or its mask. For an agent entry mapped to `litellm`, root-admin Details also shows a read-only LiteLLM gateway section with model aliases, authenticated `/v1/models` readiness, and a root-only Admin UI link. The public Launchpad does not request or receive that section. For root administrators with host-agent control enabled, agent Details also provides the same confirmed Start/Stop controls as the Launchpad, with disabled actions explained. Administrators still create and edit entries in the existing Manage links form.
+The full Launchpad and the admin Configured services list expose a Details dialog for every visible entry. It shows sanitized metadata, the latest health result where available, Pterodactyl resource state, and host-agent state/operation information without exposing health targets, agent credentials, raw keys, plist paths, or commands. Admin Details additionally shows the masked API-key value when one is stored; the public Launchpad never receives the key or its mask. For an agent entry mapped to `litellm`, root-admin Details also shows a read-only LiteLLM gateway section with model aliases, authenticated `/v1/models` readiness, and a root-only Admin UI link, followed by an **Access keys** section for managing LiteLLM virtual keys. For an agent entry mapped to `comfyui`, root-admin Details shows an **Access keys** section for provisioning Cloudflare Access service tokens instead. Its **ComfyUI API access** block is visible to anyone who can see the service and shows the base URL, `/upload/image`, `/prompt`, and `wss://…/ws` paths with placeholder CF-Access-* and Basic headers when that auth mode is selected; it never contains a stored credential. On the bundled public gateway, uploads are capped at 32 MB, prompt JSON at 4 MB, and other ComfyUI requests at 8 MB; `/upload/mask` and `/comfy/ws` are accepted there as compatibility routes. The public Launchpad does not request or receive either access-key section. For root administrators with host-agent control enabled, agent Details also provides the same confirmed Start/Stop controls as the Launchpad, with disabled actions explained. Administrators still create and edit entries in the existing Manage links form.
 
 ## LiteLLM details
 
-The LiteLLM gateway section is available only in the root-admin Configured services screen for an `agent` entry whose `agent_service_id` is `litellm`. It is read-only and does not create services, manage budgets or virtual keys, send chat requests, or change process start/stop behavior.
+The LiteLLM gateway section is available only in the root-admin Configured services screen for an `agent` entry whose `agent_service_id` is `litellm`. Its gateway summary is read-only: it does not create services, send chat requests, or change process start/stop behavior. The separate **Access keys** section can create and revoke LiteLLM virtual keys as described below.
 
 - The server calls the configured `litellm_base_url` at `/v1/models` with the decrypted stored key as a Bearer token. That authenticated call provides both the model aliases and gateway readiness.
 - LiteLLM's unauthenticated `/health/readiness` and `/ui` routes are not called server-side. The Admin UI link is returned as a browser-only URL to root administrators; the stored key is never included in it.
@@ -83,6 +83,61 @@ npm run test:litellm:smoke
 ```
 
 The key is passed to the container through its environment, not through command arguments. The test does not write it to the database or include it in output. If `LITELLM_API_KEY` is unset or empty, it prints `SKIP: LITELLM_API_KEY is not set.` and exits successfully. Set `PANEL_CONTAINER` to use a container other than `nuframe-panel-panel-1`.
+
+## LiteLLM access keys
+
+The **Access keys** section appears only in root-admin Details for the mapped LiteLLM agent entry. It lists keys recorded by NuLaunchpad, creates keys with a model allowlist and optional expiry and budget, reveals the plaintext secret exactly once, and revokes keys after confirmation. Existing keys are never revealed. Rotation is create-new then revoke-old; editing a key is not supported.
+
+- Add a dedicated LiteLLM management key in the extension setting `litellm_management_key`. A **Management**-type key owned by a `proxy_admin` user is the supported setup: it receives LiteLLM's management route set, which is sufficient for `/key/list`, `/key/generate`, and `/key/delete`. LiteLLM's Admin UI has no per-key `allowed_routes` field; where per-key narrowing is available through the API, it can be used, but it is optional. Do not use the LiteLLM master key. The value is encrypted at rest and is never returned to the browser.
+- To create the key, open the LiteLLM Admin UI, create or select a `proxy_admin` user, then use **Virtual Keys → Create New Key** and choose the **Management** key type. Save the key as `litellm_management_key` in **NuLaunchpad Settings** (Admin → Extensions → NuLaunchpad → Settings). The Access keys section shows these steps in-app when the credential is missing, rejected, or insufficient.
+- When the management credential is missing, rejected, or lacks key-management permission, Access keys shows a setup state with those exact steps instead of a generic failure. A valid Management key is accepted even though it has more management routes than NuLaunchpad calls.
+
+### Management key: broader fallback or scoped API recipe
+
+LiteLLM's Admin UI does not expose per-key `allowed_routes`. Both of these are supported:
+
+1. **Management key (easiest):** create a key owned by a `proxy_admin` user and choose the **Management** key type. This receives LiteLLM's full management route set, including `/key/list`, `/key/generate`, and `/key/delete`. NuLaunchpad accepts this broader key as the documented fallback.
+2. **Scoped key via API:** create a temporary Management key, then use it to mint a key with explicit routes. Do not send `key_type: management` in this request because LiteLLM replaces `allowed_routes` with its full management preset.
+
+```bash
+curl -sS "$LITELLM_URL/key/generate" \
+  -H "Authorization: Bearer $LITELLM_TEMP_MANAGEMENT_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "key_alias": "nulaunchpad-management",
+    "user_id": "<proxy_admin_user_id>",
+    "allowed_routes": ["/key/list", "/key/generate", "/key/delete"]
+  }'
+```
+
+The response contains the new key once. Save it as `litellm_management_key`, then revoke the temporary Management key. The `user_id` must belong to a `proxy_admin` user; an admin-created key with no owner inherits no management permissions.
+- Keys are created with aliases prefixed `nulaunchpad-<service-id>-<label>-<random>` and use LiteLLM's `llm_api` key type, so they are limited to LLM API routes. Only rows with that service prefix and matching local index row can be listed or revoked through NuLaunchpad. The diagnostic key used by the gateway summary is separate and is not revocable from this UI.
+- The admin-only local index `ext_nulaunchpad_litellm_keys` records the alias, label, model scope, duration, expiry, budget, creator, and revocation time. It never stores plaintext keys or key hashes used for authentication. LiteLLM remains the authority for the actual key; the index provides ownership and audit history if the remote list is unavailable.
+- The management credential is preflighted when Details opens. Missing credentials, rejected permissions, and LiteLLM deployments without database-backed key management produce an explicit setup or unavailable state instead of a generic failure.
+- Key responses are private and `no-store`. Plaintext is returned only in the successful create response and is not included in list responses, activity text, logs, or error messages.
+- The create request validates that every selected model is currently advertised by the configured gateway; this requires the diagnostic key stored for the service. Missing or unreadable diagnostic credentials therefore block model-scoped key creation even if the management key is valid.
+- Removing a service, or changing its `kind` or `agent_service_id`, is refused with a 409 `active_litellm_keys` while it has active managed keys. The Configured services form shows **Revoke access keys first** with the way out: open LiteLLM Details → Access keys, revoke the managed keys, then retry the mapping change. Label-only and other non-mapping edits remain allowed. Once every key is revoked, mapping changes and deletion are allowed; revoked-key history is removed with the service.
+- A forced service restore is refused for the same reason while any managed access key is active: replacing rows would delete their local tracking and leave remote keys unmanageable. Revoke the keys before restoring.
+
+The outbound management requests use the same SSRF policy as the read-only gateway probe: HTTP(S) origin only, no credentials in the URL, DNS result pinned with `CURLOPT_RESOLVE`, redirects rejected, short timeouts, and a 64 KiB response cap.
+
+## ComfyUI access keys
+
+The generic **Access keys** section is available in root-admin Details for an `agent` entry mapped to `comfyui`. It provisions a Cloudflare Access service token and a dedicated non-identity policy on the configured ComfyUI Access application, lists the local ownership record, reveals the client ID and client secret exactly once, revokes the service token after confirmation, and removes its policy as best-effort cleanup. The LiteLLM flow above is unchanged.
+
+- Key creation requires the service's API authentication mode to be **Cloudflare Access + Caddy Basic**. If the mode differs, the section explains the requirement and disables **Create key**, while existing keys remain listed and revocable. The server rejects create requests with `access_auth_mode_required` (422).
+- Open **Admin → Extensions → NuLaunchpad → Settings** and save `cloudflare_api_token`, `cloudflare_account_id`, and `cloudflare_access_app_id`. The API token needs **Access: Apps and Policies: Edit** and **Access: Service Tokens: Edit** for the account that owns the ComfyUI application. The token is encrypted at rest and is never returned to the browser. The `PATCH /api/admin/extensions/nulaunchpad/settings` API remains available for automation.
+- The application ID is the Cloudflare Access application for the ComfyUI hostname, not the zone or tunnel ID. The existing `comfy.example.com` application is the expected target.
+- Each key creates one service token named `nulaunchpad-<service-id>-<label>-<random>` and one app policy with decision `non_identity` and an `include` rule for that token. Deleting the token revokes access; the dedicated policy is removed afterward as best-effort cleanup, so a policy-cleanup failure does not fail the revocation.
+- The client receives `CF-Access-Client-Id` and `CF-Access-Client-Secret`. The existing ComfyUI Caddy Basic credential is a separate deployment-wide secret on the Mac; NuLaunchpad does not store, rotate, or reveal it. The key therefore replaces the per-client edge credential, not the origin gate.
+- The admin-only local index `ext_nulaunchpad_access_keys` records the service, provider, Cloudflare account ID, Access application ID, external token ID, policy ID, non-secret client ID, label, expiry, creator, and revocation time. It never stores the client secret or the Cloudflare API token.
+- Revocation always uses the account and application recorded when the key was created, so changing `cloudflare_account_id` or `cloudflare_access_app_id` does not redirect a revoke to a different application. The service token is deleted first, then its policy is removed as best-effort cleanup. If Cloudflare does not find the token in the recorded account, the key stays active and the request fails with `access_key_not_found` (409) instead of claiming it was revoked.
+- Responses are private and `no-store`. The client secret appears only in the successful create response and is never included in list responses, activity text, logs, or error messages.
+- Expiry options map to Cloudflare durations: 1 day → `24h`, 7 days → `168h`, 30 days → `720h`, 90 days → `2160h`, 1 year → `8760h`; **Never expires** sends `forever`.
+- A key whose expiry has passed is shown as **Expired**, not **Active**, and remains revocable. Expiry does not remove the Cloudflare token, policy, or local ownership row, so expired keys still count as active for the `active_access_keys` mapping, deletion, and forced-restore guards until they are revoked. This is deliberate: the remote objects still exist and the local row is what lets NuLaunchpad revoke them.
+- Removing a service, or changing its `kind` or `agent_service_id`, is refused with a 409 `active_access_keys` while it has unrevoked generic access keys, including expired keys. Revoke them in Details → Access keys first. A forced restore is refused with the same code while any generic key is unrevoked.
+- The Cloudflare API requests use HTTPS only to `api.cloudflare.com`, pin the resolved IPv4 address with `CURLOPT_RESOLVE`, reject redirects, use a 4-second timeout, and cap the response at 64 KiB.
+- Details includes a **ComfyUI API access** block for any viewer. It shows the configured base URL, `/upload/image`, `/prompt`, and the `/ws` WebSocket URL (with the `/comfy/ws` alias and `/upload/mask` noted), plus placeholder `CF-Access-Client-Id`, `CF-Access-Client-Secret`, and Caddy Basic headers when the service uses the **Cloudflare Access + Caddy Basic** auth mode. The block uses the same auth-mode switch as the LiteLLM endpoint block, never infers auth from the hostname, and renders no stored secret. If no application API base URL is configured, root-admin Details shows the existing setup hint instead.
 
 ## Health checks
 
@@ -107,7 +162,7 @@ The complete status matrix and the required unknown/down UI distinction are in [
 
 ## Settings
 
-Extension settings are registered by the provider and appear in the Panel's extension settings UI:
+Extension settings are registered by the provider and can be changed in **Admin → Extensions → NuLaunchpad → Settings**. The `PATCH /api/admin/extensions/nulaunchpad/settings` API remains available for automation using a `settings` object:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -117,6 +172,10 @@ Extension settings are registered by the provider and appear in the Panel's exte
 | `allow_private_targets` | `false` | Global private-target gate |
 | `litellm_base_url` | `http://host.docker.internal:4000` | Server-side LiteLLM origin for read-only Details |
 | `litellm_admin_url` | `http://127.0.0.1:4000/ui` | Root-admin-only LiteLLM Admin UI link; opened by the browser |
+| `litellm_management_key` | empty | LiteLLM Management key or scoped proxy-admin key for `/key/list`, `/key/generate`, and `/key/delete`; encrypted at rest and never sent to the frontend |
+| `cloudflare_api_token` | empty | Cloudflare API token for ComfyUI access-key provisioning; encrypted at rest and never sent to the frontend |
+| `cloudflare_account_id` | empty | Cloudflare account that owns the ComfyUI Access application |
+| `cloudflare_access_app_id` | empty | Cloudflare Access application ID for the ComfyUI hostname |
 | `agent_enabled` | `false` | Enable signed agent discovery, health, and operation polling |
 | `agent_control_enabled` | `false` | Allow root-admin LaunchAgent start/stop |
 | `agent_base_url` | empty | Private HTTPS origin, no path or credentials |
@@ -143,6 +202,12 @@ Admin (root only):
 
 - `GET /api/admin/extensions/nulaunchpad/services`
 - `GET /api/admin/extensions/nulaunchpad/services/{service}/litellm` (read-only models/readiness for the mapped LiteLLM agent)
+- `GET /api/admin/extensions/nulaunchpad/services/{service}/keys` (NuLaunchpad-managed keys for the mapped LiteLLM agent)
+- `POST /api/admin/extensions/nulaunchpad/services/{service}/keys` (create a model-scoped key; returns the plaintext once)
+- `DELETE /api/admin/extensions/nulaunchpad/services/{service}/keys/{alias}` (revoke a managed key)
+- `GET /api/admin/extensions/nulaunchpad/services/{service}/access-keys` (NuLaunchpad-managed generic access keys and provider readiness)
+- `POST /api/admin/extensions/nulaunchpad/services/{service}/access-keys` (create a Cloudflare Access service token; returns the client secret once)
+- `DELETE /api/admin/extensions/nulaunchpad/services/{service}/access-keys/{accessKey}` (revoke a managed access key)
 - `POST /api/admin/extensions/nulaunchpad/services`
 - `POST /api/admin/extensions/nulaunchpad/services/{service}/health` (targeted read-only health for any configured service, including hidden entries)
 - `PUT /api/admin/extensions/nulaunchpad/services/{service}`
@@ -179,7 +244,7 @@ available, run the PHP checks locally with:
 npm run test:php
 ```
 
-That command runs the shared HMAC vectors, the PHP signer and client checks, the agent health mapping test, the framework-free policy tests, and the controller health integration test. They can also be run individually:
+That command runs the shared HMAC vectors, the PHP signer and client checks, the agent health mapping test, the framework-free policy tests, the controller health integration test, the API key vault and admin agent runtime tests, the agent control-cache test, the LiteLLM gateway, key-management, mapping-guard, and key-controller tests, the backup access-key round-trip test, and the generic Cloudflare access-key controller tests. They can also be run individually:
 
 ```bash
 php tests/php/agent_hmac_vectors.php
@@ -189,6 +254,15 @@ php tests/php/agent_operation_test.php
 php tests/php/agent_health_test.php
 php tests/php/policy.php
 php tests/php/controller_health_integration.php
+php tests/php/api_key_vault_test.php
+php tests/php/admin_agent_runtime_test.php
+php tests/php/agent_control_cache_test.php
+php tests/php/litellm_test.php
+php tests/php/litellm_service_mapping_guard_test.php
+php tests/php/data_backup_mapping_guard_test.php
+php tests/php/data_backup_access_keys_test.php
+php tests/php/litellm_key_controller_test.php
+php tests/php/access_key_controller_test.php
 ```
 
 The HMAC verifier uses `tests/fixtures/agent-hmac-vectors.json`; the client and health tests use in-memory transport/cache doubles, and the controller test uses in-memory query and cache doubles. None needs a Panel runtime or a live agent. The Go agent has its own tests in `host-agent/` and is not part of the extension archive.
@@ -291,8 +365,10 @@ Current hosted Panel: `https://oracle.bkmcoding.com` (admin screen: `/panel/laun
 | `agent_enabled` / `agent_control_enabled` | `true` / `true` |
 | `litellm_base_url` | `https://bkmacs-macbook-pro.tail6bde1b.ts.net` |
 | `litellm_admin_url` | `https://bkmacs-macbook-pro.tail6bde1b.ts.net/ui` |
+| `litellm_management_key` | LiteLLM Management key or scoped proxy-admin key; enter it in Panel settings, never in this file |
+| `cloudflare_api_token` / `cloudflare_account_id` / `cloudflare_access_app_id` | Optional ComfyUI access-key provisioning: a Cloudflare API token with Access: Apps and Policies Edit and Access: Service Tokens Edit, the account ID, and the ComfyUI Access application ID; enter the token in Panel settings, never in this file |
 
-Set the `agent_*` and `litellm_*` settings with `PATCH /api/admin/extensions/nulaunchpad/settings` (the online Panel has no Extensions page); send a `settings` object. The private `litellm_base_url` is for the server-side gateway check; the catalog entry keeps its public `https://llm.bkmcoding.com/v1` base for app handoff.
+Set the `agent_*` and `litellm_*` settings in **Admin → Extensions → NuLaunchpad → Settings**. The `PATCH /api/admin/extensions/nulaunchpad/settings` API remains available for automation with a `settings` object. Create the management key in LiteLLM with access to `/key/list`, `/key/generate`, and `/key/delete`; do not use the LiteLLM master key. The private `litellm_base_url` is for the server-side gateway check; the catalog entry keeps its public `https://llm.bkmcoding.com/v1` base for app handoff.
 
 On the Mac, with LiteLLM listening on `127.0.0.1:4000`, expose it to the tailnet:
 
@@ -323,7 +399,7 @@ Do not enable public routing through the host agent. The agent controls local La
 
 ## Updating an installed extension
 
-Replacing the extension with `p:extension:install --replace --enable` preserves the existing extension tables and `extension_settings`, but take an explicit encrypted snapshot before an upgrade so a failed or partial replacement is recoverable. The backup includes the service rows and the complete NuLaunchpad settings set, including encrypted secret values, encrypted again with the Panel's `APP_KEY`; no secret is printed.
+Replacing the extension with `p:extension:install --replace --enable` preserves the existing extension tables and `extension_settings`, but take an explicit encrypted snapshot before an upgrade so a failed or partial replacement is recoverable. The backup includes the service rows, every row from `ext_nulaunchpad_access_keys` (account ID, application ID, external token and policy IDs, non-secret client ID, label, expiry, creator, and revocation time), and the complete NuLaunchpad settings set, including encrypted secret values, encrypted again with the Panel's `APP_KEY`; no secret or access-key client secret is printed. NuLaunchpad chooses to preserve this access-key metadata rather than refusing backups while active keys exist, so a reinstall can still revoke the remote Cloudflare tokens. The LiteLLM key table is not included; its existing flow is unchanged.
 
 Run these commands as the Panel runtime user from the Panel checkout:
 
@@ -333,7 +409,7 @@ php artisan p:extension:install /path/to/nulaunchpad.pteroext --replace --enable
 php artisan nulaunchpad:restore --path=/tmp/nulaunchpad-before-reinstall.enc
 ```
 
-Restore is conservative: it only fills an empty service table or an empty NuLaunchpad settings set. Use `--force` only when you explicitly want the snapshot to replace current data. The repository wrapper performs the same sequence and keeps the snapshot if installation fails:
+Restore is conservative: it only fills an empty service table or an empty NuLaunchpad settings set. Use `--force` only when you explicitly want the snapshot to replace current data. Access-key rows are restored with the service rows; when existing services are kept, access-key rows are left untouched. A service restore is refused with `active_litellm_keys` or `active_access_keys` while managed access keys are unrevoked (for ComfyUI, expired keys still count), because replacing service rows would orphan the remote keys; revoke them first. Backups written before access-key metadata was included have no `access_keys` section and restore with no access-key rows. The repository wrapper performs the same sequence and keeps the snapshot if installation fails:
 
 ```bash
 PANEL_DIR=/var/www/pterodactyl scripts/reinstall-extension.sh /path/to/nulaunchpad.pteroext

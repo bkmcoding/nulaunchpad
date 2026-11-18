@@ -80,6 +80,46 @@ class NuLaunchpadProvider extends ExtensionProvider
                 ->field('text'),
 
             ExtensionSettingDefinition::make(
+                'litellm_management_key',
+                'litellm_management_key',
+                '',
+                ['nullable', 'string', 'max:4096', 'regex:/^[^\r\n]*$/']
+            )
+                ->label('LiteLLM management key')
+                ->help('A LiteLLM Management key owned by a proxy_admin user. It can call the key-management routes NuLaunchpad needs. Encrypted at rest, never sent to the frontend, and never use the LiteLLM master key.')
+                ->field('password'),
+
+            ExtensionSettingDefinition::make(
+                'cloudflare_api_token',
+                'cloudflare_api_token',
+                '',
+                ['nullable', 'string', 'max:4096', 'regex:/^[^\r\n]*$/']
+            )
+                ->label('Cloudflare API token')
+                ->help('A scoped Cloudflare API token with Access: Apps and Policies Edit and Access: Service Tokens Edit for the ComfyUI Access application. Encrypted at rest and never sent to the frontend.')
+                ->field('password'),
+
+            ExtensionSettingDefinition::make(
+                'cloudflare_account_id',
+                'cloudflare_account_id',
+                '',
+                ['nullable', 'string', 'regex:/^[0-9a-fA-F]{32}$/']
+            )
+                ->label('Cloudflare account ID')
+                ->help('The Cloudflare account that owns the ComfyUI Access application.')
+                ->field('text'),
+
+            ExtensionSettingDefinition::make(
+                'cloudflare_access_app_id',
+                'cloudflare_access_app_id',
+                '',
+                ['nullable', 'string', 'regex:/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/']
+            )
+                ->label('Cloudflare Access application ID')
+                ->help('The Access application ID for the ComfyUI hostname. NuLaunchpad adds a non-identity policy for each service token it creates.')
+                ->field('text'),
+
+            ExtensionSettingDefinition::make(
                 'agent_enabled',
                 'agent_enabled',
                 false,

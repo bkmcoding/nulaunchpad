@@ -527,6 +527,25 @@ export function validateServiceInput(input: ServiceInput): string[] {
     return errors;
 }
 
+export function activeAccessKeysMessage(error: unknown): string | null {
+    if (typeof error !== 'object' || error === null) {
+        return null;
+    }
+
+    const candidate = error as { response?: { data?: { error?: { code?: unknown } } } };
+    const code = candidate.response?.data?.error?.code;
+
+    if (code === 'active_litellm_keys') {
+        return 'This service has active managed LiteLLM access keys. Revoke them in LiteLLM Details → Access keys, then change the service type or agent mapping.';
+    }
+
+    if (code === 'active_access_keys') {
+        return 'This service has active or expired access keys. Revoke them in Details → Access keys, then change the service type or agent mapping.';
+    }
+
+    return null;
+}
+
 export function toAdminPayload(input: ServiceInput): AdminServicePayload {
     const kind: ServiceKind = input.kind;
     const link = kind === 'link';
@@ -631,6 +650,31 @@ export function litellmEndpoints(value: string | null | undefined): LiteLlmEndpo
         base,
         models: `${base}/models`,
         chatCompletions: `${base}/chat/completions`,
+    };
+}
+
+export interface ComfyUiEndpoints {
+    base: string;
+    upload: string;
+    prompt: string;
+    websocket: string;
+}
+
+export function comfyUiEndpoints(value: string | null | undefined): ComfyUiEndpoints | null {
+    if (!value || !isApplicationBaseUrl(value)) {
+        return null;
+    }
+
+    const url = new URL(value.trim());
+    const path = url.pathname.replace(/\/+$/, '');
+    const base = `${url.origin}${path}`;
+    const wsBase = `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}${path}`;
+
+    return {
+        base,
+        upload: `${base}/upload/image`,
+        prompt: `${base}/prompt`,
+        websocket: `${wsBase}/ws`,
     };
 }
 

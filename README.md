@@ -20,6 +20,7 @@ host-agent/          Go macOS host agent and packaging
   internal/          Auth, API, health, launchd, operations, replay
   packaging/         Installer, LaunchAgent plist, archive builder
 deploy/gateway/      Cloudflare tunnel, Caddy, LiteLLM, ComfyUI templates
+deploy/macos/        Host keep-awake thermal guard and LaunchAgent
 docs/                Contracts and deployment/verification plans
 types/               Local Panel SDK ambient contract for typechecking
 dist/                Built native frontend (ignored)

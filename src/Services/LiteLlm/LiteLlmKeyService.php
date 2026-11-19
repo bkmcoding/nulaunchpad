@@ -191,9 +191,9 @@ final class LiteLlmKeyService
      * Read LiteLLM's alias-to-upstream model map with the stored management
      * credential. Only alias and upstream identifiers are returned; API bases,
      * credentials, and the rest of each deployment entry stay on the server.
+     * A non-null message explains why the map is empty.
      *
      * @return array{
-     *     state: 'ok'|'unconfigured'|'unavailable',
      *     message: string|null,
      *     models: list<array{alias: string, upstream: string|null}>
      * }
@@ -203,7 +203,7 @@ final class LiteLlmKeyService
         $config = $this->configuration($settings);
 
         if ($config['message'] !== null) {
-            return $this->modelMapResult('unconfigured', $config['message'], []);
+            return $this->modelMapResult($config['message'], []);
         }
 
         $response = $this->transport->request(
@@ -214,17 +214,12 @@ final class LiteLlmKeyService
         );
 
         if ($response->error !== null || $response->status === 0) {
-            return $this->modelMapResult(
-                'unavailable',
-                'The LiteLLM gateway could not be reached.',
-                [],
-            );
+            return $this->modelMapResult('The LiteLLM gateway could not be reached.', []);
         }
 
         if ($response->status !== 200) {
             return $this->modelMapResult(
-                'unavailable',
-                $this->modelMapFailureMessage($response->status),
+                $this->managementFailureMessage($response->status),
                 [],
             );
         }
@@ -233,14 +228,10 @@ final class LiteLlmKeyService
         $entries = is_array($decoded) ? ($decoded['data'] ?? null) : null;
 
         if (! is_array($entries)) {
-            return $this->modelMapResult(
-                'unavailable',
-                'LiteLLM returned an invalid model map.',
-                [],
-            );
+            return $this->modelMapResult('LiteLLM returned an invalid model map.', []);
         }
 
-        return $this->modelMapResult('ok', null, $this->modelMapEntries($entries));
+        return $this->modelMapResult(null, $this->modelMapEntries($entries));
     }
 
     public function aliasPrefix(int $serviceId): string
@@ -359,27 +350,6 @@ final class LiteLlmKeyService
             && str_contains($message, 'alias');
     }
 
-    private function modelMapFailureMessage(int $status): string
-    {
-        if ($status === 401 || $status === 403) {
-            return 'LiteLLM rejected the management key for the model map. Use a Management-type key owned by a proxy_admin user.';
-        }
-
-        if ($status === 404 || $status === 405) {
-            return 'LiteLLM does not expose the model-info route. Use a database-backed LiteLLM deployment.';
-        }
-
-        if ($status === 429) {
-            return 'LiteLLM is rate limiting model-map requests. Try again later.';
-        }
-
-        if ($status >= 500) {
-            return 'LiteLLM returned a server error while reading the model map.';
-        }
-
-        return 'LiteLLM returned HTTP '.$status.' for the model map.';
-    }
-
     /**
      * @param list<mixed> $entries
      * @return list<array{alias: string, upstream: string|null}>
@@ -431,12 +401,11 @@ final class LiteLlmKeyService
 
     /**
      * @param list<array{alias: string, upstream: string|null}> $models
-     * @return array{state: string, message: string|null, models: list<array{alias: string, upstream: string|null}>}
+     * @return array{message: string|null, models: list<array{alias: string, upstream: string|null}>}
      */
-    private function modelMapResult(string $state, ?string $message, array $models): array
+    private function modelMapResult(?string $message, array $models): array
     {
         return [
-            'state' => $state,
             'message' => $message,
             'models' => $models,
         ];
@@ -445,22 +414,22 @@ final class LiteLlmKeyService
     private function managementFailureMessage(int $status): string
     {
         if ($status === 401 || $status === 403) {
-            return 'LiteLLM rejected the management key or it lacks key-management permission. Use a Management-type key owned by a proxy_admin user.';
+            return 'LiteLLM rejected the management key or it lacks management permission. Use a Management-type key owned by a proxy_admin user.';
         }
 
         if ($status === 404 || $status === 405) {
-            return 'LiteLLM key management is unavailable. Use a database-backed LiteLLM Management key.';
+            return 'LiteLLM does not expose the required management route. Use a database-backed LiteLLM deployment.';
         }
 
         if ($status === 429) {
-            return 'LiteLLM is rate limiting key-management requests. Try again later.';
+            return 'LiteLLM is rate limiting management requests. Try again later.';
         }
 
         if ($status >= 500) {
-            return 'LiteLLM returned a server error while checking key management.';
+            return 'LiteLLM returned a server error while reading management data.';
         }
 
-        return 'LiteLLM key management returned HTTP '.$status.'.';
+        return 'LiteLLM management returned HTTP '.$status.'.';
     }
 
     /**

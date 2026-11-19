@@ -111,7 +111,6 @@ const liteLlm: LiteLlmDetailsResponse = {
 const liteLlmWithMap: LiteLlmDetailsResponse = {
     ...liteLlm,
     model_map: {
-        state: 'ok',
         message: null,
         models: [
             { alias: 'local-llm', upstream: 'openai/qwen/qwen3.8-27b' },
@@ -406,8 +405,9 @@ describe('ServiceDetailDialog', () => {
         );
 
         expect(screen.getByText('Alias to upstream map')).toBeInTheDocument();
-        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
-        expect(screen.getAllByText('local-tts').length).toBeGreaterThan(0);
+        expect(screen.queryByText('Model aliases')).not.toBeInTheDocument();
+        expect(screen.getAllByText('local-llm')).toHaveLength(1);
+        expect(screen.getAllByText('local-tts')).toHaveLength(1);
         expect(screen.getByText('openai/qwen/qwen3.8-27b')).toBeInTheDocument();
         expect(screen.getByText('openai/tts-1')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /model map|upstream/i })).not.toBeInTheDocument();
@@ -421,7 +421,6 @@ describe('ServiceDetailDialog', () => {
                 liteLlm={{
                     ...liteLlm,
                     model_map: {
-                        state: 'unconfigured',
                         message: 'Set litellm_management_key in the NuLaunchpad extension settings.',
                         models: [],
                     },
@@ -432,6 +431,8 @@ describe('ServiceDetailDialog', () => {
 
         expect(screen.getByText('Alias to upstream map')).toBeInTheDocument();
         expect(screen.getByText(/Set litellm_management_key/)).toBeInTheDocument();
+        expect(screen.getByText('Model aliases')).toBeInTheDocument();
+        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
         expect(screen.queryByText('openai/qwen/qwen3.8-27b')).not.toBeInTheDocument();
         expect(document.body.textContent).not.toContain('sk-');
     });
@@ -443,7 +444,7 @@ describe('ServiceDetailDialog', () => {
                 health={undefined}
                 liteLlm={{
                     ...liteLlm,
-                    model_map: { state: 'ok', message: null, models: [] },
+                    model_map: { message: null, models: [] },
                 }}
                 onClose={vi.fn()}
             />
@@ -460,7 +461,6 @@ describe('ServiceDetailDialog', () => {
                 liteLlm={{
                     ...liteLlm,
                     model_map: {
-                        state: 'unavailable',
                         message: 'LiteLLM rejected the management key for the model map.',
                         models: [],
                     },

@@ -200,15 +200,12 @@ export interface AgentRuntimeResponse {
 
 export type LiteLlmGatewayState = 'up' | 'degraded' | 'down' | 'unknown';
 
-export type LiteLlmModelMapState = 'ok' | 'unconfigured' | 'unavailable';
-
 export interface LiteLlmModelMapEntry {
     alias: string;
     upstream: string | null;
 }
 
 export interface LiteLlmModelMap {
-    state: LiteLlmModelMapState;
     message: string | null;
     models: LiteLlmModelMapEntry[];
 }

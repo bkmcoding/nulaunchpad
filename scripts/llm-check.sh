@@ -120,6 +120,13 @@ MGMT_AUTH="$TMP/mgmt.conf"
 if [ -n "$MGMT" ]; then
     add_header "$MGMT_AUTH" "Authorization: Bearer $MGMT"
 fi
+# /model/info goes through the same edge as /v1, so a public base needs the
+# Cloudflare Access service token there too.
+if [ "$LOOPBACK" -eq 0 ] && [ -n "${CF_ACCESS_CLIENT_ID:-}" ] \
+    && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+    add_header "$MGMT_AUTH" "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID"
+    add_header "$MGMT_AUTH" "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET"
+fi
 
 # Sets HTTP_CODE and writes the body to $3.
 fetch() {

@@ -203,6 +203,7 @@ Admin (root only):
 
 - `GET /api/admin/extensions/nulaunchpad/services`
 - `GET /api/admin/extensions/nulaunchpad/services/{service}/litellm` (read-only models/readiness for the mapped LiteLLM agent)
+- `GET /api/admin/extensions/nulaunchpad/services/{service}/model-map` (read-only alias-to-upstream map, root-admin only, loaded separately from Details)
 - `GET /api/admin/extensions/nulaunchpad/services/{service}/keys` (NuLaunchpad-managed keys for the mapped LiteLLM agent)
 - `POST /api/admin/extensions/nulaunchpad/services/{service}/keys` (create a model-scoped key; returns the plaintext once)
 - `DELETE /api/admin/extensions/nulaunchpad/services/{service}/keys/{alias}` (revoke a managed key)

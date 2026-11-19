@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
     Badge,
     Button,
@@ -26,6 +27,7 @@ import { AgentControlButtons } from './AgentControlButtons';
 import { ComfyUiAccessKeysSection } from './ComfyUiAccessKeysSection';
 import { ExtensionSettingsLink } from './ExtensionSettingsLink';
 import { HealthBadge } from './HealthBadge';
+import { getAdminLiteLlmModelMap } from '../api';
 import type { ApiAuthMode, HealthResult, LaunchpadService, LiteLlmDetailsResponse } from '../types';
 import type { SdkServer } from '@pterodactyl/sdk';
 
@@ -219,6 +221,7 @@ export function ServiceDetailDialog({
 
                 {(liteLlm || liteLlmLoading || liteLlmError) && (
                     <LiteLlmDetailSection
+                        serviceId={service.id}
                         details={liteLlm}
                         loading={Boolean(liteLlmLoading)}
                         refreshing={Boolean(liteLlmRefreshing)}
@@ -340,6 +343,7 @@ function AgentDetailSection({ service }: { service: LaunchpadService }) {
 }
 
 function LiteLlmDetailSection({
+    serviceId,
     details,
     loading,
     refreshing,
@@ -347,6 +351,7 @@ function LiteLlmDetailSection({
     rootAdmin,
     onRefresh,
 }: {
+    serviceId: number;
     details?: LiteLlmDetailsResponse;
     loading: boolean;
     refreshing: boolean;
@@ -354,8 +359,20 @@ function LiteLlmDetailSection({
     rootAdmin: boolean;
     onRefresh?: () => void;
 }) {
-    const modelMap = details?.model_map ?? null;
+    const modelMapQuery = useQuery({
+        queryKey: ['nulaunchpad', 'litellm-model-map', serviceId],
+        queryFn: () => getAdminLiteLlmModelMap(serviceId),
+        enabled: details !== undefined,
+        staleTime: 60_000,
+        retry: false,
+    });
+    const modelMap = modelMapQuery.data ?? null;
     const modelMapEntries = modelMap?.models ?? [];
+    const modelMapNote = modelMapQuery.isLoading
+        ? 'Reading model aliases…'
+        : modelMapQuery.isError
+            ? 'The LiteLLM model map could not be read.'
+            : modelMap?.message ?? 'LiteLLM returned an empty model map.';
 
     return (
         <DetailSection
@@ -453,16 +470,14 @@ function LiteLlmDetailSection({
                                     </div>
                                 </div>
                             )}
-                            {modelMap && (
-                                <div className="nlp:mt-4">
-                                    <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
-                                        Alias to upstream map
-                                    </div>
-                                    <p className="nlp:mt-2 nlp:text-sm nlp:text-muted-foreground">
-                                        {modelMap.message ?? 'LiteLLM returned an empty model map.'}
-                                    </p>
+                            <div className="nlp:mt-4">
+                                <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                                    Alias to upstream map
                                 </div>
-                            )}
+                                <p className="nlp:mt-2 nlp:text-sm nlp:text-muted-foreground">
+                                    {modelMapNote}
+                                </p>
+                            </div>
                         </>
                     )}
                     {rootAdmin && details.admin_url && (

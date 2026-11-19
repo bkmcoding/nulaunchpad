@@ -220,7 +220,6 @@ export interface LiteLlmDetailsResponse {
     };
     models: string[];
     admin_url: string | null;
-    model_map?: LiteLlmModelMap | null;
 }
 
 export interface LiteLlmAccessKey {

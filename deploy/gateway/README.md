@@ -38,6 +38,15 @@ reference Mac. cloudflared is the only ingress. LiteLLM, whisper.cpp, the TTS
 server, and llama.cpp bind `127.0.0.1`; none should be added to the host-agent
 allowlist.
 
+## Deployed reference stack
+
+The live `llm.bkmcoding.com` deployment currently runs `cloudflared` straight
+to LiteLLM on `127.0.0.1:4000`. The Caddy, whisper.cpp, TTS and ComfyUI pieces
+in this directory are templates, not what serves that hostname. LiteLLM owns
+the model aliases and LM Studio owns model loading; see
+[`../../docs/llm-usage.md`](../../docs/llm-usage.md) for keys, call examples,
+model pinning and `lms` commands.
+
 ## Files
 
 | File | Purpose |

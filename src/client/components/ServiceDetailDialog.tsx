@@ -354,6 +354,9 @@ function LiteLlmDetailSection({
     rootAdmin: boolean;
     onRefresh?: () => void;
 }) {
+    const modelMap = details?.model_map ?? null;
+    const modelMapEntries = modelMap?.models ?? [];
+
     return (
         <DetailSection
             title="LiteLLM gateway"
@@ -407,55 +410,60 @@ function LiteLlmDetailSection({
                             {' '}Open <ExtensionSettingsLink /> to review the LiteLLM settings.
                         </p>
                     )}
-                    {details.models.length > 0 && (
-                        <div className="nlp:mt-4">
-                            <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
-                                Model aliases
-                            </div>
-                            <div className="nlp:mt-2 nlp:flex nlp:flex-wrap nlp:gap-1.5">
-                                {details.models.map((model) => (
-                                    <code
-                                        key={model}
-                                        className="nlp:min-w-0 nlp:max-w-full nlp:break-all nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:px-2 nlp:py-1 nlp:text-xs"
-                                    >
-                                        {model}
-                                    </code>
-                                ))}
-                            </div>
-                        </div>
-                    )}
-                    {details.model_map && (
+                    {modelMapEntries.length > 0 ? (
                         <div className="nlp:mt-4">
                             <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
                                 Alias to upstream map
                             </div>
-                            {details.model_map.state === 'ok' && details.model_map.models.length > 0 ? (
-                                <div className="nlp:mt-2 nlp:grid nlp:min-w-0 nlp:gap-1.5">
-                                    {details.model_map.models.map((entry, index) => (
-                                        <div
-                                            key={`${entry.alias}-${index}`}
-                                            className="nlp:flex nlp:min-w-0 nlp:max-w-full nlp:flex-wrap nlp:items-baseline nlp:gap-2 nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:px-2 nlp:py-1.5"
-                                        >
-                                            <code className="nlp:min-w-0 nlp:break-all nlp:text-xs">
-                                                {entry.alias}
-                                            </code>
-                                            <span aria-hidden className="nlp:text-xs nlp:text-muted-foreground">
-                                                →
-                                            </span>
-                                            <code className="nlp:min-w-0 nlp:break-all nlp:text-xs nlp:text-muted-foreground">
-                                                {entry.upstream ?? 'No upstream model'}
-                                            </code>
-                                        </div>
-                                    ))}
-                                </div>
-                            ) : (
-                                <p className="nlp:mt-2 nlp:text-sm nlp:text-muted-foreground">
-                                    {details.model_map.state === 'ok'
-                                        ? 'LiteLLM returned an empty model map.'
-                                        : details.model_map.message ?? 'The LiteLLM model map is unavailable.'}
-                                </p>
-                            )}
+                            <div className="nlp:mt-2 nlp:grid nlp:min-w-0 nlp:gap-1.5">
+                                {modelMapEntries.map((entry, index) => (
+                                    <div
+                                        key={`${entry.alias}-${index}`}
+                                        className="nlp:flex nlp:min-w-0 nlp:max-w-full nlp:flex-wrap nlp:items-baseline nlp:gap-2 nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:px-2 nlp:py-1.5"
+                                    >
+                                        <code className="nlp:min-w-0 nlp:break-all nlp:text-xs">
+                                            {entry.alias}
+                                        </code>
+                                        <span aria-hidden className="nlp:text-xs nlp:text-muted-foreground">
+                                            →
+                                        </span>
+                                        <code className="nlp:min-w-0 nlp:break-all nlp:text-xs nlp:text-muted-foreground">
+                                            {entry.upstream ?? 'No upstream model'}
+                                        </code>
+                                    </div>
+                                ))}
+                            </div>
                         </div>
+                    ) : (
+                        <>
+                            {details.models.length > 0 && (
+                                <div className="nlp:mt-4">
+                                    <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                                        Model aliases
+                                    </div>
+                                    <div className="nlp:mt-2 nlp:flex nlp:flex-wrap nlp:gap-1.5">
+                                        {details.models.map((model) => (
+                                            <code
+                                                key={model}
+                                                className="nlp:min-w-0 nlp:max-w-full nlp:break-all nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:px-2 nlp:py-1 nlp:text-xs"
+                                            >
+                                                {model}
+                                            </code>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                            {modelMap && (
+                                <div className="nlp:mt-4">
+                                    <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                                        Alias to upstream map
+                                    </div>
+                                    <p className="nlp:mt-2 nlp:text-sm nlp:text-muted-foreground">
+                                        {modelMap.message ?? 'LiteLLM returned an empty model map.'}
+                                    </p>
+                                </div>
+                            )}
+                        </>
                     )}
                     {rootAdmin && details.admin_url && (
                         <a

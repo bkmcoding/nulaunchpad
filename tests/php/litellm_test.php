@@ -401,7 +401,9 @@ namespace {
         assertSame(200, $response->getStatusCode());
         assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
         assertSame(['local-llm'], $body['models'] ?? null);
-        assertSame('ok', $body['model_map']['state'] ?? null);
+        assertTrue(array_key_exists('message', $body['model_map'] ?? []), 'model map message field');
+        assertSame(null, $body['model_map']['message']);
+        assertTrue(! array_key_exists('state', $body['model_map'] ?? []), 'model map state removed');
         assertSame(
             [['alias' => 'local-llm', 'upstream' => 'openai/qwen/qwen3.8-27b']],
             $body['model_map']['models'] ?? null,
@@ -484,8 +486,8 @@ namespace {
 
         $map = keyService($transport)->modelMap(settings());
 
-        assertSame('ok', $map['state']);
         assertSame(null, $map['message']);
+        assertTrue(! array_key_exists('state', $map), 'state should be gone');
         assertSame([
             ['alias' => 'local-llm', 'upstream' => 'openai/qwen/qwen3.8-27b'],
             ['alias' => 'local-tts', 'upstream' => 'openai/tts-1'],
@@ -506,16 +508,16 @@ namespace {
 
         $missingKey = keyService($transport)->modelMap(settings());
 
-        assertSame('unconfigured', $missingKey['state']);
         assertSame([], $missingKey['models']);
-        assertTrue(str_contains((string) $missingKey['message'], 'litellm_management_key'), 'missing key message');
+        assertTrue($missingKey['message'] !== null, 'missing key message');
+        assertTrue(str_contains((string) $missingKey['message'], 'litellm_management_key'), 'missing key setup text');
         assertSame([], $transport->calls);
 
         ExtensionSettingsRegistry::$settings = ['litellm_management_key' => 'sk-management-secret'];
         $missingBase = keyService(new FakeLiteLlmTransport())->modelMap(settings());
 
-        assertSame('unconfigured', $missingBase['state']);
-        assertTrue(str_contains((string) $missingBase['message'], 'LiteLLM server URL'), 'missing base message');
+        assertTrue($missingBase['message'] !== null, 'missing base message');
+        assertTrue(str_contains((string) $missingBase['message'], 'LiteLLM server URL'), 'missing base setup text');
     });
 
     test('model map failures are reported without leaking the management key', function (): void {
@@ -525,35 +527,36 @@ namespace {
         $transport->responses[] = new LiteLlmResponse(403, '{}', 2);
         $forbidden = keyService($transport)->modelMap(settings());
 
-        assertSame('unavailable', $forbidden['state']);
         assertTrue(str_contains((string) $forbidden['message'], 'management key'), 'forbidden message');
         assertTrue(! str_contains(json_encode($forbidden, JSON_THROW_ON_ERROR), 'sk-management-secret'), 'management key leaked');
+
+        $statusTransport = new FakeLiteLlmTransport();
+        $statusTransport->responses[] = new LiteLlmResponse(403, '{}', 1);
+        assertSame(keyService($statusTransport)->status(settings())['message'], $forbidden['message']);
 
         $transport = new FakeLiteLlmTransport();
         $transport->responses[] = new LiteLlmResponse(200, 'not-json', 2);
         $invalid = keyService($transport)->modelMap(settings());
 
-        assertSame('unavailable', $invalid['state']);
         assertSame('LiteLLM returned an invalid model map.', $invalid['message']);
         assertSame([], $invalid['models']);
 
         $transport = new FakeLiteLlmTransport();
         $transport->responses[] = new LiteLlmResponse(200, '{"data":"nope"}', 1);
 
-        assertSame('unavailable', keyService($transport)->modelMap(settings())['state']);
+        assertSame('LiteLLM returned an invalid model map.', keyService($transport)->modelMap(settings())['message']);
 
         $transport = new FakeLiteLlmTransport();
         $transport->responses[] = new LiteLlmResponse(0, '', 0, 'transport_error');
         $unreachable = keyService($transport)->modelMap(settings());
 
-        assertSame('unavailable', $unreachable['state']);
         assertSame('The LiteLLM gateway could not be reached.', $unreachable['message']);
 
         $transport = new FakeLiteLlmTransport();
         $transport->responses[] = new LiteLlmResponse(200, '{"data":[]}', 1);
         $empty = keyService($transport)->modelMap(settings());
 
-        assertSame('ok', $empty['state']);
+        assertSame(null, $empty['message']);
         assertSame([], $empty['models']);
     });
 

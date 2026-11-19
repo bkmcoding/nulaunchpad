@@ -39,11 +39,15 @@ The client bundle lives in `~/Library/Application Support/NuLaunchpad/llm/client
 
 | Variable | Purpose |
 | --- | --- |
-| `LLM_BASE_URL` | Public base URL, normally `https://llm.bkmcoding.com/v1` |
+| `LLM_BASE_URL` | Public base URL ending in `/v1`, normally `https://llm.bkmcoding.com/v1` |
 | `LLM_API_KEY` | LiteLLM virtual key (`sk-...`) |
 | `LLM_MODEL` | Alias to use for chat, normally `local-llm` |
+| `LITELLM_MANAGEMENT_KEY` | Optional Management key used by the smoke test for `/model/info`; keep it out of shared client bundles |
 | `CF_ACCESS_CLIENT_ID` | Cloudflare Access service token client ID |
 | `CF_ACCESS_CLIENT_SECRET` | Cloudflare Access service token secret |
+
+The smoke test refuses a bundle that group or other users can read (exit `2`),
+so keep it mode `0600`.
 
 Server-side values in `litellm.env` stay on the Mac: `LITELLM_MASTER_KEY`,
 `DATABASE_URL`, `DIRECT_URL`, `LLM_API_KEY` (the placeholder sent to LM Studio).
@@ -94,8 +98,10 @@ print(client.chat.completions.create(
 ).choices[0].message.content)
 ```
 
-Do not put keys in command arguments in scripts; the checked-in smoke test
-writes them to a mode-0600 curl config instead.
+In scripts, do not pass keys as command arguments: the expanded header is
+visible in the local process list. The checked-in smoke test writes them to a
+mode-0600 curl config instead. The interactive one-liners above do expand the
+header into curl's argv, so use them only on a trusted host.
 
 ## Which models are reachable
 
@@ -127,6 +133,9 @@ Map aliases to upstreams (needs the master or a management key):
 curl -sS http://127.0.0.1:4000/model/info \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY"
 ```
+
+A Management key is enough; the smoke test uses `LITELLM_MANAGEMENT_KEY` for
+this call and redacts credentials embedded in a printed `api_base`.
 
 ### Add more models
 
@@ -198,15 +207,29 @@ One command, no key printing:
 ```bash
 npm run test:llm                 # public URL from client.env, includes a chat
 npm run test:llm -- --local      # loopback LiteLLM, no Access headers
+npm run test:llm -- --public     # LLM_BASE_URL plus Access headers when set
 npm run test:llm -- --no-chat    # readiness and models only; loads nothing
+npm run test:llm -- --help
 LLM_CHECK_CHAT_TIMEOUT=600 npm run test:llm   # slow first load of a large model
 ```
 
-It reads `$LLM_HOME/client.env` (override with `LLM_CLIENT_ENV`), checks
-`/health/readiness`, `/v1/models`, one completion using `LLM_MODEL`, prints the
-alias-to-upstream map when `LITELLM_MANAGEMENT_KEY` is set, and reports LM
-Studio's loaded and on-disk counts. Exit codes: `0` pass, `1` failed check,
-`2` setup problem.
+It reads `$LLM_HOME/client.env` (override with `LLM_CLIENT_ENV`), refuses a
+bundle that others can read, and defaults to `http://127.0.0.1:4000/v1` when no
+`LLM_BASE_URL` is set. `--public` always sends the Access headers when the
+token is present; `--local` never does; auto mode sends them only when the base
+is not loopback.
+
+It checks `/health/readiness`, `/v1/models`, and one completion using
+`LLM_MODEL` (falling back to the first listed alias). When
+`LITELLM_MANAGEMENT_KEY` is set it prints the alias-to-upstream map, and when
+`lms` is on `PATH` it reports LM Studio's loaded and on-disk counts. The map and
+LM Studio inventory are informational: a failed map fetch prints `INFO` and
+does not fail the run.
+
+`LLM_CHECK_TIMEOUT` (default 20 s) and `LLM_CHECK_CHAT_TIMEOUT` (default 300 s)
+set request timeouts and must be positive integers. Exit codes: `0` pass, `1`
+failed check, `2` setup problem (missing tool or base, invalid timeout,
+unreadable `client.env`, or unsafe bundle permissions).
 
 Other tools:
 
@@ -230,11 +253,15 @@ Other tools:
 | First request very slow | JIT loading a large model | `lms ps`, LM Studio server log |
 | `429` | Virtual-key budget or rate limit | Key spend in the UI |
 | Chat works locally, `403` publicly | Access layer, not LiteLLM | Re-run with `--local` to isolate |
+| Exit `2` mentioning `client.env is mode` | Bundle is group/world-readable | `chmod 600` on `client.env` |
 
 ## Security notes
 
 - `client.env`, `litellm.env` and the LiteLLM database are the trust boundary.
   Do not commit them, paste them into issues, or pass keys as CLI arguments.
+  The smoke test enforces mode `0600` on `client.env`.
+- `LITELLM_MANAGEMENT_KEY` is a Management key, not the master key. It can read
+  `/model/info`; keep it out of client bundles you share.
 - The master key bypasses per-key model scoping. Keep it server-side; clients
   get virtual keys.
 - `litellm.yaml` holds `api_base` and model ids, never a plaintext key.

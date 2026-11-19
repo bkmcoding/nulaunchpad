@@ -200,6 +200,19 @@ export interface AgentRuntimeResponse {
 
 export type LiteLlmGatewayState = 'up' | 'degraded' | 'down' | 'unknown';
 
+export type LiteLlmModelMapState = 'ok' | 'unconfigured' | 'unavailable';
+
+export interface LiteLlmModelMapEntry {
+    alias: string;
+    upstream: string | null;
+}
+
+export interface LiteLlmModelMap {
+    state: LiteLlmModelMapState;
+    message: string | null;
+    models: LiteLlmModelMapEntry[];
+}
+
 export interface LiteLlmDetailsResponse {
     checked_at: string;
     gateway: {
@@ -210,6 +223,7 @@ export interface LiteLlmDetailsResponse {
     };
     models: string[];
     admin_url: string | null;
+    model_map?: LiteLlmModelMap | null;
 }
 
 export interface LiteLlmAccessKey {

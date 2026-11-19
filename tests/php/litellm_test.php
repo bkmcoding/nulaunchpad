@@ -350,7 +350,7 @@ namespace {
         resetState();
         $transport = new FakeLiteLlmTransport();
         $gateway = new LiteLlmGatewayService($transport);
-        $controller = new LiteLlmController();
+        $controller = new LiteLlmController(new LiteLlmKeyService($transport));
         $vault = new ApiKeyVault();
 
         $nonRoot = $controller(
@@ -373,22 +373,42 @@ namespace {
         assertSame([], $transport->calls);
     });
 
-    test('root controller returns no-store LiteLLM details', function (): void {
+    test('root controller returns no-store LiteLLM details with the model map', function (): void {
         resetState();
         $transport = new FakeLiteLlmTransport();
         $transport->responses[] = new LiteLlmResponse(200, '{"data":[{"id":"local-llm"}]}', 2);
+        $transport->responses[] = new LiteLlmResponse(200, json_encode([
+            'data' => [
+                [
+                    'model_name' => 'local-llm',
+                    'litellm_params' => [
+                        'model' => 'openai/qwen/qwen3.8-27b',
+                        'api_key' => 'sk-upstream-secret',
+                    ],
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR), 3);
 
-        $response = (new LiteLlmController())(
+        $response = (new LiteLlmController(new LiteLlmKeyService($transport)))(
             new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
             service('sk-test'),
             settings(),
             new ApiKeyVault(),
             new LiteLlmGatewayService($transport),
         );
+        $body = $response->getData(true);
 
         assertSame(200, $response->getStatusCode());
         assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
-        assertSame(['local-llm'], $response->getData(true)['models'] ?? null);
+        assertSame(['local-llm'], $body['models'] ?? null);
+        assertSame('ok', $body['model_map']['state'] ?? null);
+        assertSame(
+            [['alias' => 'local-llm', 'upstream' => 'openai/qwen/qwen3.8-27b']],
+            $body['model_map']['models'] ?? null,
+        );
+        assertSame('/v1/models', $transport->calls[0]['path']);
+        assertSame('/model/info', $transport->calls[1]['path']);
+        assertTrue(! str_contains(json_encode($body, JSON_THROW_ON_ERROR), 'sk-upstream-secret'), 'upstream secret leaked');
     });
 
     test('key management status probes the scoped management key', function (): void {
@@ -430,6 +450,111 @@ namespace {
         assertSame(false, $status['ready']);
         assertTrue(str_contains((string) $status['message'], 'management key'), 'forbidden setup message');
         assertTrue(! str_contains(json_encode($status, JSON_THROW_ON_ERROR), 'sk-management-secret'), 'management key leaked');
+    });
+
+    test('model map reads aliases and upstreams with the management key only', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, json_encode([
+            'data' => [
+                [
+                    'model_name' => 'local-llm',
+                    'litellm_params' => [
+                        'model' => 'openai/qwen/qwen3.8-27b',
+                        'api_base' => 'http://user:pass@127.0.0.1:1234/v1',
+                        'api_key' => 'sk-upstream-secret',
+                    ],
+                ],
+                [
+                    'model_name' => 'local-llm',
+                    'litellm_params' => ['model' => 'openai/qwen/qwen3.8-27b'],
+                ],
+                [
+                    'model_name' => "local-\x01tts",
+                    'litellm_params' => ['model' => 'openai/tts-1'],
+                ],
+                ['model_name' => '', 'litellm_params' => ['model' => 'ignored']],
+                'not-an-entry',
+                [
+                    'model_name' => str_repeat('a', 300),
+                    'litellm_params' => ['model' => str_repeat('b', 300)],
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR), 7);
+
+        $map = keyService($transport)->modelMap(settings());
+
+        assertSame('ok', $map['state']);
+        assertSame(null, $map['message']);
+        assertSame([
+            ['alias' => 'local-llm', 'upstream' => 'openai/qwen/qwen3.8-27b'],
+            ['alias' => 'local-tts', 'upstream' => 'openai/tts-1'],
+            ['alias' => str_repeat('a', 120), 'upstream' => str_repeat('b', 200)],
+        ], $map['models']);
+        assertSame('GET', $transport->calls[0]['method']);
+        assertSame('/model/info', $transport->calls[0]['path']);
+        assertSame('sk-management-secret', $transport->calls[0]['key']);
+        assertTrue(! str_contains(json_encode($map, JSON_THROW_ON_ERROR), 'sk-upstream-secret'), 'upstream secret leaked');
+        assertTrue(! str_contains(json_encode($map, JSON_THROW_ON_ERROR), 'api_base'), 'api base leaked');
+        assertTrue(! str_contains(json_encode($map, JSON_THROW_ON_ERROR), 'sk-management-secret'), 'management key leaked');
+    });
+
+    test('model map reports missing management configuration without an outbound request', function (): void {
+        resetState();
+        ExtensionSettingsRegistry::$settings = ['litellm_base_url' => 'http://host.docker.internal:4000'];
+        $transport = new FakeLiteLlmTransport();
+
+        $missingKey = keyService($transport)->modelMap(settings());
+
+        assertSame('unconfigured', $missingKey['state']);
+        assertSame([], $missingKey['models']);
+        assertTrue(str_contains((string) $missingKey['message'], 'litellm_management_key'), 'missing key message');
+        assertSame([], $transport->calls);
+
+        ExtensionSettingsRegistry::$settings = ['litellm_management_key' => 'sk-management-secret'];
+        $missingBase = keyService(new FakeLiteLlmTransport())->modelMap(settings());
+
+        assertSame('unconfigured', $missingBase['state']);
+        assertTrue(str_contains((string) $missingBase['message'], 'LiteLLM server URL'), 'missing base message');
+    });
+
+    test('model map failures are reported without leaking the management key', function (): void {
+        resetState();
+
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(403, '{}', 2);
+        $forbidden = keyService($transport)->modelMap(settings());
+
+        assertSame('unavailable', $forbidden['state']);
+        assertTrue(str_contains((string) $forbidden['message'], 'management key'), 'forbidden message');
+        assertTrue(! str_contains(json_encode($forbidden, JSON_THROW_ON_ERROR), 'sk-management-secret'), 'management key leaked');
+
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, 'not-json', 2);
+        $invalid = keyService($transport)->modelMap(settings());
+
+        assertSame('unavailable', $invalid['state']);
+        assertSame('LiteLLM returned an invalid model map.', $invalid['message']);
+        assertSame([], $invalid['models']);
+
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, '{"data":"nope"}', 1);
+
+        assertSame('unavailable', keyService($transport)->modelMap(settings())['state']);
+
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(0, '', 0, 'transport_error');
+        $unreachable = keyService($transport)->modelMap(settings());
+
+        assertSame('unavailable', $unreachable['state']);
+        assertSame('The LiteLLM gateway could not be reached.', $unreachable['message']);
+
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = new LiteLlmResponse(200, '{"data":[]}', 1);
+        $empty = keyService($transport)->modelMap(settings());
+
+        assertSame('ok', $empty['state']);
+        assertSame([], $empty['models']);
     });
 
     test('key creation sends a scoped payload and returns the secret once', function (): void {

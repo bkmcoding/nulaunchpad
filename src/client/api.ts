@@ -15,6 +15,7 @@ import type {
     LiteLlmCreateKeyResponse,
     LiteLlmDetailsResponse,
     LiteLlmKeysResponse,
+    LiteLlmModelMap,
     ServerListResponse,
 } from './types';
 
@@ -94,6 +95,14 @@ export async function getAgentRuntime(): Promise<AgentRuntimeResponse> {
 export async function getAdminLiteLlmDetails(serviceId: number): Promise<LiteLlmDetailsResponse> {
     const { data } = await http.get<LiteLlmDetailsResponse>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/litellm`
+    );
+
+    return data;
+}
+
+export async function getAdminLiteLlmModelMap(serviceId: number): Promise<LiteLlmModelMap> {
+    const { data } = await http.get<LiteLlmModelMap>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/model-map`
     );
 
     return data;

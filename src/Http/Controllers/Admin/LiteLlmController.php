@@ -28,8 +28,10 @@ class LiteLlmController
             return $this->error('not_litellm', 'This service is not mapped to the LiteLLM host agent service.', 404);
         }
 
+        $details = $gateway->inspect($service, $settings, $vault, true);
+
         return new JsonResponse(
-            $gateway->inspect($service, $settings, $vault, true),
+            $details,
             200,
             ['Cache-Control' => 'no-store, private'],
         );

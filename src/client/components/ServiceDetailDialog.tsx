@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
     Badge,
     Button,
@@ -26,6 +27,7 @@ import { AgentControlButtons } from './AgentControlButtons';
 import { ComfyUiAccessKeysSection } from './ComfyUiAccessKeysSection';
 import { ExtensionSettingsLink } from './ExtensionSettingsLink';
 import { HealthBadge } from './HealthBadge';
+import { getAdminLiteLlmModelMap } from '../api';
 import type { ApiAuthMode, HealthResult, LaunchpadService, LiteLlmDetailsResponse } from '../types';
 import type { SdkServer } from '@pterodactyl/sdk';
 
@@ -219,6 +221,7 @@ export function ServiceDetailDialog({
 
                 {(liteLlm || liteLlmLoading || liteLlmError) && (
                     <LiteLlmDetailSection
+                        serviceId={service.id}
                         details={liteLlm}
                         loading={Boolean(liteLlmLoading)}
                         refreshing={Boolean(liteLlmRefreshing)}
@@ -340,6 +343,7 @@ function AgentDetailSection({ service }: { service: LaunchpadService }) {
 }
 
 function LiteLlmDetailSection({
+    serviceId,
     details,
     loading,
     refreshing,
@@ -347,6 +351,7 @@ function LiteLlmDetailSection({
     rootAdmin,
     onRefresh,
 }: {
+    serviceId: number;
     details?: LiteLlmDetailsResponse;
     loading: boolean;
     refreshing: boolean;
@@ -354,6 +359,21 @@ function LiteLlmDetailSection({
     rootAdmin: boolean;
     onRefresh?: () => void;
 }) {
+    const modelMapQuery = useQuery({
+        queryKey: ['nulaunchpad', 'litellm-model-map', serviceId],
+        queryFn: () => getAdminLiteLlmModelMap(serviceId),
+        enabled: details !== undefined,
+        staleTime: 60_000,
+        retry: false,
+    });
+    const modelMap = modelMapQuery.data ?? null;
+    const modelMapEntries = modelMap?.models ?? [];
+    const modelMapNote = modelMapQuery.isLoading
+        ? 'Reading model aliases…'
+        : modelMapQuery.isError
+            ? 'The LiteLLM model map could not be read.'
+            : modelMap?.message ?? 'LiteLLM returned an empty model map.';
+
     return (
         <DetailSection
             title="LiteLLM gateway"
@@ -407,22 +427,58 @@ function LiteLlmDetailSection({
                             {' '}Open <ExtensionSettingsLink /> to review the LiteLLM settings.
                         </p>
                     )}
-                    {details.models.length > 0 && (
+                    {modelMapEntries.length > 0 ? (
                         <div className="nlp:mt-4">
                             <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
-                                Model aliases
+                                Alias to upstream map
                             </div>
-                            <div className="nlp:mt-2 nlp:flex nlp:flex-wrap nlp:gap-1.5">
-                                {details.models.map((model) => (
-                                    <code
-                                        key={model}
-                                        className="nlp:min-w-0 nlp:max-w-full nlp:break-all nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:px-2 nlp:py-1 nlp:text-xs"
+                            <div className="nlp:mt-2 nlp:grid nlp:min-w-0 nlp:gap-1.5">
+                                {modelMapEntries.map((entry, index) => (
+                                    <div
+                                        key={`${entry.alias}-${index}`}
+                                        className="nlp:flex nlp:min-w-0 nlp:max-w-full nlp:flex-wrap nlp:items-baseline nlp:gap-2 nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:px-2 nlp:py-1.5"
                                     >
-                                        {model}
-                                    </code>
+                                        <code className="nlp:min-w-0 nlp:break-all nlp:text-xs">
+                                            {entry.alias}
+                                        </code>
+                                        <span aria-hidden className="nlp:text-xs nlp:text-muted-foreground">
+                                            →
+                                        </span>
+                                        <code className="nlp:min-w-0 nlp:break-all nlp:text-xs nlp:text-muted-foreground">
+                                            {entry.upstream ?? 'No upstream model'}
+                                        </code>
+                                    </div>
                                 ))}
                             </div>
                         </div>
+                    ) : (
+                        <>
+                            {details.models.length > 0 && (
+                                <div className="nlp:mt-4">
+                                    <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                                        Model aliases
+                                    </div>
+                                    <div className="nlp:mt-2 nlp:flex nlp:flex-wrap nlp:gap-1.5">
+                                        {details.models.map((model) => (
+                                            <code
+                                                key={model}
+                                                className="nlp:min-w-0 nlp:max-w-full nlp:break-all nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:px-2 nlp:py-1 nlp:text-xs"
+                                            >
+                                                {model}
+                                            </code>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                            <div className="nlp:mt-4">
+                                <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                                    Alias to upstream map
+                                </div>
+                                <p className="nlp:mt-2 nlp:text-sm nlp:text-muted-foreground">
+                                    {modelMapNote}
+                                </p>
+                            </div>
+                        </>
                     )}
                     {rootAdmin && details.admin_url && (
                         <a

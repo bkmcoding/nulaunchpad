@@ -10,6 +10,7 @@ import {
     createAdminLiteLlmKey,
     getAdminAccessKeys,
     getAdminLiteLlmKeys,
+    getAdminLiteLlmModelMap,
     revokeAdminAccessKey,
     revokeAdminLiteLlmKey,
 } from '../src/client/api';
@@ -21,6 +22,7 @@ vi.mock('../src/client/api', async (importOriginal) => {
     return {
         ...actual,
         getAdminLiteLlmKeys: vi.fn(),
+        getAdminLiteLlmModelMap: vi.fn(),
         createAdminLiteLlmKey: vi.fn(),
         revokeAdminLiteLlmKey: vi.fn(),
         getAdminAccessKeys: vi.fn(),
@@ -179,6 +181,7 @@ describe('ServiceDetailDialog', () => {
             keys: [],
             management: { configured: true, ready: true, message: null },
         });
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({ message: null, models: [] });
         vi.mocked(createAdminLiteLlmKey).mockResolvedValue({
             key: 'sk-test-onetime',
             access_key: accessKey,
@@ -381,6 +384,107 @@ describe('ServiceDetailDialog', () => {
         expect(screen.getByText('local-tts')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Open LiteLLM Admin UI' }))
             .toHaveAttribute('href', 'http://127.0.0.1:4000/ui');
+    });
+
+    it('loads the read-only alias-to-upstream model map lazily', async () => {
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({
+            message: null,
+            models: [
+                { alias: 'local-llm', upstream: 'openai/qwen/qwen3.8-27b' },
+                { alias: 'local-tts', upstream: 'openai/tts-1' },
+            ],
+        });
+
+        renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={liteLlm}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(screen.getByText('Up')).toBeInTheDocument();
+        expect(await screen.findByText('openai/qwen/qwen3.8-27b')).toBeInTheDocument();
+        expect(getAdminLiteLlmModelMap).toHaveBeenCalledWith(agent.id);
+        expect(screen.getByText('Alias to upstream map')).toBeInTheDocument();
+        expect(screen.queryByText('Model aliases')).not.toBeInTheDocument();
+        expect(screen.getAllByText('local-llm')).toHaveLength(1);
+        expect(screen.getAllByText('local-tts')).toHaveLength(1);
+        expect(screen.getByText('openai/tts-1')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /model map|upstream/i })).not.toBeInTheDocument();
+    });
+
+    it('explains when the management key cannot provide the model map', async () => {
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({
+            message: 'Set litellm_management_key in the NuLaunchpad extension settings.',
+            models: [],
+        });
+
+        renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={liteLlm}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(await screen.findByText(/Set litellm_management_key/)).toBeInTheDocument();
+        expect(screen.getByText('Alias to upstream map')).toBeInTheDocument();
+        expect(screen.getByText('Model aliases')).toBeInTheDocument();
+        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
+        expect(screen.queryByText('openai/qwen/qwen3.8-27b')).not.toBeInTheDocument();
+        expect(document.body.textContent).not.toContain('sk-');
+    });
+
+    it('reports an empty model map and failures without hiding the aliases', async () => {
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({ message: null, models: [] });
+
+        const { unmount } = renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={liteLlm}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(await screen.findByText('LiteLLM returned an empty model map.')).toBeInTheDocument();
+        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
+        unmount();
+
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({
+            message: 'LiteLLM rejected the management key for the model map.',
+            models: [],
+        });
+
+        const failed = renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={liteLlm}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(await screen.findByText('LiteLLM rejected the management key for the model map.')).toBeInTheDocument();
+        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
+        failed.unmount();
+
+        vi.mocked(getAdminLiteLlmModelMap).mockRejectedValue(new Error('Request failed with status code 500'));
+
+        renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={liteLlm}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(await screen.findByText('The LiteLLM model map could not be read.')).toBeInTheDocument();
+        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
     });
 
     it('does not render access keys outside the admin Configured services view', () => {
@@ -730,6 +834,7 @@ describe('ServiceDetailDialog', () => {
         expect(screen.getByText(/cannot call management routes such as/)).toBeInTheDocument();
         expect(screen.getAllByText(/key\/generate/).length).toBeGreaterThan(0);
         expect(screen.getAllByText(/key\/delete/).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(/model\/info/).length).toBeGreaterThan(0);
         expect(screen.getByText(/reopen Details or reload this page/)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Create key' })).toBeDisabled();
         expect(document.body.textContent).not.toContain('sk-');

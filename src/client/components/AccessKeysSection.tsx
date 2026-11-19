@@ -17,7 +17,7 @@ Content-Type: application/json
 {
   "key_alias": "nulaunchpad-management",
   "user_id": "<proxy-admin-user-id>",
-  "allowed_routes": ["/key/list", "/key/generate", "/key/delete"]
+  "allowed_routes": ["/key/list", "/key/generate", "/key/delete", "/model/info"]
 }`;
 
 const durationOptions = [
@@ -495,7 +495,7 @@ function KeyManagementSetup({
                 <p className="nlp:mt-2 nlp:text-xs">
                     The Admin UI has no <code>allowed_routes</code> field. A Management-type key is
                     the easy fallback and carries the full management route set. For a key limited
-                    to the three routes NuLaunchpad calls, mint it through the API and omit
+                    to the four routes NuLaunchpad calls, mint it through the API and omit
                     {' '}<code>key_type</code>: sending <code>key_type: management</code> replaces your
                     route list with LiteLLM's full management preset.
                 </p>

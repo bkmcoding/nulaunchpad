@@ -224,7 +224,8 @@ Other tools:
 | --- | --- | --- |
 | `403` with `cf-access-domain` header | Missing or wrong Access service token | Token pairs in `client.env`; Access policy includes the service token |
 | `401` from LiteLLM | Missing, revoked or expired virtual key | `GET /v1/models` with the key; key list in the UI |
-| `400 model_not_found` | Requested alias is not in `model_list` | `/v1/models` and `/model/info` |
+| `400 model_not_found` | Requested alias is not in `model_list` (unscoped or master key) | `/v1/models` and `/model/info` |
+| `403 key_model_access_denied` | Alias is outside this virtual key's model allowlist | The key's `models` list; `/v1/models` with that key |
 | `500` / upstream error on chat | LM Studio down or model id mismatch | `curl 127.0.0.1:1234/v1/models`, `lms ls --json` |
 | First request very slow | JIT loading a large model | `lms ps`, LM Studio server log |
 | `429` | Virtual-key budget or rate limit | Key spend in the UI |

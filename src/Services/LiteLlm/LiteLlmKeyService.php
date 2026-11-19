@@ -9,6 +9,8 @@ final class LiteLlmKeyService
 {
     public const ALIAS_PREFIX = 'nulaunchpad-';
 
+    private const MAX_MODEL_MAP = 200;
+
     public function __construct(
         private readonly LiteLlmTransport $transport = new CurlLiteLlmTransport(),
     ) {
@@ -185,6 +187,62 @@ final class LiteLlmKeyService
         return ['revoked' => true, 'already_revoked' => false];
     }
 
+    /**
+     * Read LiteLLM's alias-to-upstream model map with the stored management
+     * credential. Only alias and upstream identifiers are returned; API bases,
+     * credentials, and the rest of each deployment entry stay on the server.
+     *
+     * @return array{
+     *     state: 'ok'|'unconfigured'|'unavailable',
+     *     message: string|null,
+     *     models: list<array{alias: string, upstream: string|null}>
+     * }
+     */
+    public function modelMap(ExtensionSettingsRegistry $settings): array
+    {
+        $config = $this->configuration($settings);
+
+        if ($config['message'] !== null) {
+            return $this->modelMapResult('unconfigured', $config['message'], []);
+        }
+
+        $response = $this->transport->request(
+            'GET',
+            $config['base'],
+            '/model/info',
+            $config['key'],
+        );
+
+        if ($response->error !== null || $response->status === 0) {
+            return $this->modelMapResult(
+                'unavailable',
+                'The LiteLLM gateway could not be reached.',
+                [],
+            );
+        }
+
+        if ($response->status !== 200) {
+            return $this->modelMapResult(
+                'unavailable',
+                $this->modelMapFailureMessage($response->status),
+                [],
+            );
+        }
+
+        $decoded = json_decode($response->body, true);
+        $entries = is_array($decoded) ? ($decoded['data'] ?? null) : null;
+
+        if (! is_array($entries)) {
+            return $this->modelMapResult(
+                'unavailable',
+                'LiteLLM returned an invalid model map.',
+                [],
+            );
+        }
+
+        return $this->modelMapResult('ok', null, $this->modelMapEntries($entries));
+    }
+
     public function aliasPrefix(int $serviceId): string
     {
         return self::ALIAS_PREFIX.$serviceId.'-';
@@ -299,6 +357,89 @@ final class LiteLlmKeyService
 
         return str_contains($message, 'already exists')
             && str_contains($message, 'alias');
+    }
+
+    private function modelMapFailureMessage(int $status): string
+    {
+        if ($status === 401 || $status === 403) {
+            return 'LiteLLM rejected the management key for the model map. Use a Management-type key owned by a proxy_admin user.';
+        }
+
+        if ($status === 404 || $status === 405) {
+            return 'LiteLLM does not expose the model-info route. Use a database-backed LiteLLM deployment.';
+        }
+
+        if ($status === 429) {
+            return 'LiteLLM is rate limiting model-map requests. Try again later.';
+        }
+
+        if ($status >= 500) {
+            return 'LiteLLM returned a server error while reading the model map.';
+        }
+
+        return 'LiteLLM returned HTTP '.$status.' for the model map.';
+    }
+
+    /**
+     * @param list<mixed> $entries
+     * @return list<array{alias: string, upstream: string|null}>
+     */
+    private function modelMapEntries(array $entries): array
+    {
+        $models = [];
+
+        foreach ($entries as $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+
+            $alias = $this->modelMapText($entry['model_name'] ?? null, 120);
+            if ($alias === null) {
+                continue;
+            }
+
+            $params = $entry['litellm_params'] ?? null;
+            $upstream = is_array($params)
+                ? $this->modelMapText($params['model'] ?? null, 200)
+                : null;
+
+            $dedupe = $alias."\0".($upstream ?? '');
+            if (isset($models[$dedupe])) {
+                continue;
+            }
+
+            $models[$dedupe] = ['alias' => $alias, 'upstream' => $upstream];
+
+            if (count($models) >= self::MAX_MODEL_MAP) {
+                break;
+            }
+        }
+
+        return array_values($models);
+    }
+
+    private function modelMapText(mixed $value, int $limit): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+
+        $value = trim((string) preg_replace('/[\x00-\x1F\x7F]/', '', $value));
+
+        return $value === '' ? null : substr($value, 0, $limit);
+    }
+
+    /**
+     * @param list<array{alias: string, upstream: string|null}> $models
+     * @return array{state: string, message: string|null, models: list<array{alias: string, upstream: string|null}>}
+     */
+    private function modelMapResult(string $state, ?string $message, array $models): array
+    {
+        return [
+            'state' => $state,
+            'message' => $message,
+            'models' => $models,
+        ];
     }
 
     private function managementFailureMessage(int $status): string

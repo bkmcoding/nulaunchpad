@@ -108,6 +108,18 @@ const liteLlm: LiteLlmDetailsResponse = {
     admin_url: 'http://127.0.0.1:4000/ui',
 };
 
+const liteLlmWithMap: LiteLlmDetailsResponse = {
+    ...liteLlm,
+    model_map: {
+        state: 'ok',
+        message: null,
+        models: [
+            { alias: 'local-llm', upstream: 'openai/qwen/qwen3.8-27b' },
+            { alias: 'local-tts', upstream: 'openai/tts-1' },
+        ],
+    },
+};
+
 const accessKey: LiteLlmAccessKey = {
     id: 1,
     alias: 'nulaunchpad-2-local-chat-1234abcd',
@@ -381,6 +393,84 @@ describe('ServiceDetailDialog', () => {
         expect(screen.getByText('local-tts')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Open LiteLLM Admin UI' }))
             .toHaveAttribute('href', 'http://127.0.0.1:4000/ui');
+    });
+
+    it('shows the read-only alias-to-upstream model map', () => {
+        renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={liteLlmWithMap}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(screen.getByText('Alias to upstream map')).toBeInTheDocument();
+        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('local-tts').length).toBeGreaterThan(0);
+        expect(screen.getByText('openai/qwen/qwen3.8-27b')).toBeInTheDocument();
+        expect(screen.getByText('openai/tts-1')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /model map|upstream/i })).not.toBeInTheDocument();
+    });
+
+    it('explains when the management key cannot provide the model map', () => {
+        renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={{
+                    ...liteLlm,
+                    model_map: {
+                        state: 'unconfigured',
+                        message: 'Set litellm_management_key in the NuLaunchpad extension settings.',
+                        models: [],
+                    },
+                }}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(screen.getByText('Alias to upstream map')).toBeInTheDocument();
+        expect(screen.getByText(/Set litellm_management_key/)).toBeInTheDocument();
+        expect(screen.queryByText('openai/qwen/qwen3.8-27b')).not.toBeInTheDocument();
+        expect(document.body.textContent).not.toContain('sk-');
+    });
+
+    it('reports an empty model map and failures without hiding the aliases', () => {
+        const { unmount } = renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={{
+                    ...liteLlm,
+                    model_map: { state: 'ok', message: null, models: [] },
+                }}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(screen.getByText('LiteLLM returned an empty model map.')).toBeInTheDocument();
+        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
+        unmount();
+
+        renderDialog(
+            <ServiceDetailDialog
+                service={agent}
+                health={undefined}
+                liteLlm={{
+                    ...liteLlm,
+                    model_map: {
+                        state: 'unavailable',
+                        message: 'LiteLLM rejected the management key for the model map.',
+                        models: [],
+                    },
+                }}
+                onClose={vi.fn()}
+            />
+        );
+
+        expect(screen.getByText('LiteLLM rejected the management key for the model map.')).toBeInTheDocument();
+        expect(screen.getAllByText('local-llm').length).toBeGreaterThan(0);
     });
 
     it('does not render access keys outside the admin Configured services view', () => {

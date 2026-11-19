@@ -7,10 +7,16 @@ use Illuminate\Http\Request;
 use NuLaunchpad\Models\LaunchpadService;
 use NuLaunchpad\Services\ApiKeyVault;
 use NuLaunchpad\Services\LiteLlm\LiteLlmGatewayService;
+use NuLaunchpad\Services\LiteLlm\LiteLlmKeyService;
 use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
 
 class LiteLlmController
 {
+    public function __construct(
+        private readonly LiteLlmKeyService $keys = new LiteLlmKeyService(),
+    ) {
+    }
+
     public function __invoke(
         Request $request,
         LaunchpadService $service,
@@ -28,8 +34,11 @@ class LiteLlmController
             return $this->error('not_litellm', 'This service is not mapped to the LiteLLM host agent service.', 404);
         }
 
+        $details = $gateway->inspect($service, $settings, $vault, true);
+        $details['model_map'] = $this->keys->modelMap($settings);
+
         return new JsonResponse(
-            $gateway->inspect($service, $settings, $vault, true),
+            $details,
             200,
             ['Cache-Control' => 'no-store, private'],
         );

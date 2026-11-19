@@ -86,7 +86,7 @@ class NuLaunchpadProvider extends ExtensionProvider
                 ['nullable', 'string', 'max:4096', 'regex:/^[^\r\n]*$/']
             )
                 ->label('LiteLLM management key')
-                ->help('A LiteLLM Management key owned by a proxy_admin user. It can call the key-management routes NuLaunchpad needs. Encrypted at rest, never sent to the frontend, and never use the LiteLLM master key.')
+                ->help('A LiteLLM Management key owned by a proxy_admin user. It can call the key-management and model-info routes NuLaunchpad needs. Encrypted at rest, never sent to the frontend, and never use the LiteLLM master key.')
                 ->field('password'),
 
             ExtensionSettingDefinition::make(

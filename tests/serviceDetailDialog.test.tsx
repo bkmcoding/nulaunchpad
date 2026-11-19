@@ -820,6 +820,7 @@ describe('ServiceDetailDialog', () => {
         expect(screen.getByText(/cannot call management routes such as/)).toBeInTheDocument();
         expect(screen.getAllByText(/key\/generate/).length).toBeGreaterThan(0);
         expect(screen.getAllByText(/key\/delete/).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(/model\/info/).length).toBeGreaterThan(0);
         expect(screen.getByText(/reopen Details or reload this page/)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Create key' })).toBeDisabled();
         expect(document.body.textContent).not.toContain('sk-');

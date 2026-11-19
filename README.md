@@ -97,7 +97,7 @@ The **Access keys** section appears only in root-admin Details for the mapped Li
 
 LiteLLM's Admin UI does not expose per-key `allowed_routes`. Both of these are supported:
 
-1. **Management key (easiest):** create a key owned by a `proxy_admin` user and choose the **Management** key type. This receives LiteLLM's full management route set, including `/key/list`, `/key/generate`, and `/key/delete`. NuLaunchpad accepts this broader key as the documented fallback.
+1. **Management key (easiest):** create a key owned by a `proxy_admin` user and choose the **Management** key type. This receives LiteLLM's full management route set, including `/key/list`, `/key/generate`, `/key/delete`, and `/model/info`. NuLaunchpad accepts this broader key as the documented fallback.
 2. **Scoped key via API:** create a temporary Management key, then use it to mint a key with explicit routes. Do not send `key_type: management` in this request because LiteLLM replaces `allowed_routes` with its full management preset.
 
 ```bash
@@ -107,7 +107,7 @@ curl -sS "$LITELLM_URL/key/generate" \
   -d '{
     "key_alias": "nulaunchpad-management",
     "user_id": "<proxy_admin_user_id>",
-    "allowed_routes": ["/key/list", "/key/generate", "/key/delete"]
+    "allowed_routes": ["/key/list", "/key/generate", "/key/delete", "/model/info"]
   }'
 ```
 
@@ -369,7 +369,7 @@ Current hosted Panel: `https://oracle.bkmcoding.com` (admin screen: `/panel/laun
 | `litellm_management_key` | LiteLLM Management key or scoped proxy-admin key; enter it in Panel settings, never in this file |
 | `cloudflare_api_token` / `cloudflare_account_id` / `cloudflare_access_app_id` | Optional ComfyUI access-key provisioning: a Cloudflare API token with Access: Apps and Policies Edit and Access: Service Tokens Edit, the account ID, and the ComfyUI Access application ID; enter the token in Panel settings, never in this file |
 
-Set the `agent_*` and `litellm_*` settings in **Admin → Extensions → NuLaunchpad → Settings**. The `PATCH /api/admin/extensions/nulaunchpad/settings` API remains available for automation with a `settings` object. Create the management key in LiteLLM with access to `/key/list`, `/key/generate`, and `/key/delete`; do not use the LiteLLM master key. The private `litellm_base_url` is for the server-side gateway check; the catalog entry keeps its public `https://llm.bkmcoding.com/v1` base for app handoff.
+Set the `agent_*` and `litellm_*` settings in **Admin → Extensions → NuLaunchpad → Settings**. The `PATCH /api/admin/extensions/nulaunchpad/settings` API remains available for automation with a `settings` object. Create the management key in LiteLLM with access to `/key/list`, `/key/generate`, `/key/delete`, and `/model/info`; do not use the LiteLLM master key. The private `litellm_base_url` is for the server-side gateway check; the catalog entry keeps its public `https://llm.bkmcoding.com/v1` base for app handoff.
 
 On the Mac, with LiteLLM listening on `127.0.0.1:4000`, expose it to the tailnet:
 

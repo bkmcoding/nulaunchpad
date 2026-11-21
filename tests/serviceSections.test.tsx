@@ -197,7 +197,7 @@ beforeEach(() => {
                 pressure: 'normal',
             },
             gpu: {
-                model: 'Apple M1 Max',
+                model: 'Example GPU',
                 utilization_percent: 18,
                 memory_used_bytes: 1073741824,
             },
@@ -494,9 +494,19 @@ describe('service page sections', () => {
     });
 
     it('shows the underlying error when the model inventory cannot be read', async () => {
-        vi.mocked(getAdminLmStudioModels).mockRejectedValue(
-            new Error('The host agent could not be reached.')
-        );
+        vi.mocked(getAdminLmStudioModels).mockRejectedValue({
+            isAxiosError: true,
+            message: 'Request failed with status code 502',
+            response: {
+                status: 502,
+                data: {
+                    error: {
+                        code: 'transport_error',
+                        message: 'The host agent could not be reached.',
+                    },
+                },
+            },
+        });
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
 
@@ -704,7 +714,7 @@ describe('service page sections', () => {
         expect(await screen.findByText('Not loaded')).toBeInTheDocument();
     });
 
-    it('renders CPU, memory and GPU load for the host agent Mac', async () => {
+    it('renders CPU, memory and GPU load reported by the host agent', async () => {
         renderSection(<HostMetricsSection />);
 
         expect(await screen.findByText('22.0%')).toBeInTheDocument();
@@ -713,7 +723,7 @@ describe('service page sections', () => {
         expect(screen.getByText(/Load average 3.15 \/ 4.60 \/ 3.80/)).toBeInTheDocument();
         expect(screen.getByText(/32.0 GiB available of 64.0 GiB/)).toBeInTheDocument();
         expect(screen.getByText(/1.00 GiB GPU memory/)).toBeInTheDocument();
-        expect(screen.getByText(/Apple M1 Max/)).toBeInTheDocument();
+        expect(screen.getByText('Example GPU')).toBeInTheDocument();
     });
 
     it('explains unavailable host metrics instead of showing zero load', async () => {
@@ -723,6 +733,29 @@ describe('service page sections', () => {
 
         expect(await screen.findByText(/Host metrics are unavailable/)).toBeInTheDocument();
         expect(screen.queryByText('0.0%')).not.toBeInTheDocument();
+    });
+
+    it('shows the Panel error message for Axios-style host metric failures', async () => {
+        vi.mocked(getAgentMetrics).mockRejectedValue({
+            isAxiosError: true,
+            message: 'Request failed with status code 502',
+            response: {
+                status: 502,
+                data: {
+                    error: {
+                        code: 'transport_error',
+                        message: 'The host agent metrics could not be read.',
+                    },
+                },
+            },
+        });
+
+        renderSection(<HostMetricsSection />);
+
+        expect(await screen.findByText(
+            'Host metrics are unavailable. The host agent metrics could not be read.'
+        )).toBeInTheDocument();
+        expect(screen.queryByText(/Request failed with status code 502/)).not.toBeInTheDocument();
     });
 
     it('does not report missing gateway aliases on the Access tab while models load', () => {

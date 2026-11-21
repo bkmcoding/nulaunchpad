@@ -271,6 +271,7 @@ namespace {
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmResponse.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmTransport.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyException.php';
+    require __DIR__.'/../../src/Services/LiteLlm/HttpUrl.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmGatewayService.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyService.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LiteLlmKeyController.php';

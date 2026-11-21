@@ -593,9 +593,10 @@ Validation rules:
   be owned by the agent user, not be group/world writable, and have a matching
   `Label`.
 - A service with `start` or `stop` must be `kind = "launchd"`.
-- A service with `health` must have a valid `[services.health]` block. HTTP
-  targets may be loopback or private; reject credentials, non-HTTP schemes,
-  metadata/link-local destinations and the agent's own listener.
+- A service with `health` must have a valid `[services.health]` block; a
+  models-only HTTP service may omit it. HTTP targets may be loopback or
+  private; reject credentials, non-HTTP schemes, metadata/link-local
+  destinations and the agent's own listener.
 - `actions` is an explicit subset of `health`, `start`, `stop`.
 - The agent's own label and plist are rejected.
 - At least one active key is required; at least two key IDs are supported for

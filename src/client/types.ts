@@ -1,4 +1,4 @@
-import type { SdkServer, SdkServerResources } from '@pterodactyl/sdk';
+import type { SdkServer } from '@pterodactyl/sdk';
 
 export type ServiceKind = 'link' | 'pterodactyl' | 'agent';
 export type ApiAuthMode = 'none' | 'cloudflare_access_caddy_basic';
@@ -102,6 +102,11 @@ export interface ServerListResponse {
     };
 }
 
+export interface BlockingKeyCounts {
+    litellm: number;
+    access: number;
+}
+
 export interface AdminService extends LaunchpadService {
     is_visible: boolean;
     health_url: string | null;
@@ -109,6 +114,7 @@ export interface AdminService extends LaunchpadService {
     agent_service_id?: string | null;
     api_key_set?: boolean;
     api_key_masked?: string | null;
+    blocking_keys?: BlockingKeyCounts;
 }
 
 export interface AdminCatalog {
@@ -210,6 +216,92 @@ export interface LiteLlmModelMap {
     models: LiteLlmModelMapEntry[];
 }
 
+export interface LmStudioModel {
+    id: string;
+    type: string;
+    state: string;
+    quantization: string | null;
+    size_bytes: number | null;
+}
+
+export interface LmStudioInventory {
+    message: string | null;
+    models: LmStudioModel[];
+}
+
+export interface LmStudioModelControl {
+    message: string | null;
+    model: string | null;
+    status: string | null;
+    instance_id: string | null;
+    load_time_seconds: number | null;
+}
+
+export type LmStudioOperationState =
+    | 'queued'
+    | 'running'
+    | 'succeeded'
+    | 'failed'
+    | 'noop'
+    | 'unknown';
+
+export interface LmStudioOperation {
+    id: string;
+    service_id: string;
+    action: 'load' | 'unload';
+    state: LmStudioOperationState;
+    accepted_at: string;
+    started_at: string | null;
+    finished_at: string | null;
+    error_code: string | null;
+    message: string | null;
+}
+
+export interface LmStudioControlResponse {
+    operation: LmStudioOperation | null;
+    result: LmStudioModelControl | null;
+}
+
+export interface HostMetrics {
+    cpu: {
+        usage_percent: number | null;
+        load_average?: number[];
+    };
+    memory: {
+        total_bytes: number | null;
+        available_bytes: number | null;
+        swap_used_bytes: number | null;
+        pressure?: 'normal' | 'warning' | 'critical' | null;
+    };
+    gpu: {
+        model?: string;
+        utilization_percent: number | null;
+        memory_used_bytes: number | null;
+    };
+}
+
+export interface HostMetricsResponse {
+    metrics: HostMetrics;
+}
+
+export interface LmStudioRoutedModel {
+    model: LmStudioModel;
+    aliases: string[];
+}
+
+export interface LmStudioMissingRoute {
+    upstream: string;
+    aliases: string[];
+}
+
+export interface LmStudioRoutingCoverage {
+    routed: LmStudioRoutedModel[];
+    unrouted: LmStudioModel[];
+    unroutedEmbeddings: LmStudioModel[];
+    missing: LmStudioMissingRoute[];
+    unmappedRoutes: number;
+}
+
 export interface LiteLlmDetailsResponse {
     checked_at: string;
     gateway: {
@@ -297,5 +389,3 @@ export interface CreateAccessKeyPayload {
     label: string;
     duration: string | null;
 }
-
-export type ResourcesByUuid = Record<string, SdkServerResources | undefined>;

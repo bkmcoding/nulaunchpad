@@ -28,6 +28,7 @@ namespace {
     require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
     require __DIR__.'/../../src/Services/Agent/HostAgentSigner.php';
     require __DIR__.'/../../src/Services/Agent/HostAgentConfig.php';
+    require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
     require __DIR__.'/../../src/Services/Agent/HostAgentClient.php';
     require __DIR__.'/../../src/Services/Agent/AgentHealthService.php';
 

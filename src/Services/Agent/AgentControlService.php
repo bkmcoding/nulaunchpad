@@ -49,7 +49,7 @@ final class AgentControlService
 
         $lock = Cache::lock('nulaunchpad:agent-action:' . $service->id, 30);
         if (! $lock->get()) {
-            throw new AgentException('operation_in_progress', 'This service already has a control request in progress.', 409);
+            throw new AgentException('control_in_progress', 'This service already has a control request in progress.', 409);
         }
 
         try {
@@ -64,7 +64,7 @@ final class AgentControlService
 
             if ($active) {
                 if ($active->user_id !== $userId) {
-                    throw new AgentException('operation_in_progress', 'Another administrator already has a control request in progress for this service.', 409);
+                    throw new AgentException('control_in_progress', 'Another administrator already has a control request in progress for this service.', 409);
                 }
 
                 return ['status' => $this->responseStatus($active), 'operation' => $this->present($active)];

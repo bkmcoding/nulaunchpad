@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     Alert,
@@ -10,11 +10,11 @@ import {
     Spinner,
     httpErrorToHuman,
     useCurrentUser,
+    usePanelNavigate,
 } from '@pterodactyl/sdk';
 import { RefreshCw, Server as ServerIcon, ShieldCheck } from 'lucide-react';
 import { getCatalog, getServers, refreshHealth } from '../api';
 import { AgentServiceCard } from '../components/AgentServiceCard';
-import { ServiceDetailDialog } from '../components/ServiceDetailDialog';
 import { ServiceLinkCard } from '../components/ServiceLinkCard';
 import { ServerServiceCard } from '../components/ServerServiceCard';
 import {
@@ -29,8 +29,8 @@ import type { SdkServer } from '@pterodactyl/sdk';
 
 export default function LaunchpadScreen() {
     const user = useCurrentUser();
+    const navigate = usePanelNavigate();
     const queryClient = useQueryClient();
-    const [detailId, setDetailId] = useState<number | null>(null);
 
     const catalog = useQuery({
         queryKey: ['nulaunchpad', 'catalog'],
@@ -45,13 +45,13 @@ export default function LaunchpadScreen() {
     });
 
     const visible = useMemo(
-        () => mergeVisibleServices(catalog.data?.services ?? [], servers.data?.data ?? []),
-        [catalog.data?.services, servers.data?.data]
+        () => mergeVisibleServices(catalog.data?.services ?? [], servers.data ?? []),
+        [catalog.data?.services, servers.data]
     );
 
     const serversByUuid = useMemo(
-        () => serverById(servers.data?.data ?? []),
-        [servers.data?.data]
+        () => serverById(servers.data ?? []),
+        [servers.data]
     );
 
     const healthIds = visible
@@ -83,13 +83,6 @@ export default function LaunchpadScreen() {
     );
     const summary = healthSummary(Object.values(healthById));
     const serverCount = visible.filter((service) => service.kind === 'pterodactyl').length;
-    const detailService = detailId === null
-        ? null
-        : visible.find((service) => service.id === detailId) ?? null;
-    const detailServer = detailService?.server_uuid
-        ? serversByUuid.get(detailService.server_uuid)
-        : undefined;
-
     const refresh = () => {
         void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'catalog'] });
         void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'servers'] });
@@ -115,7 +108,7 @@ export default function LaunchpadScreen() {
                                 className="nlp:inline-flex nlp:items-center nlp:gap-2 nlp:rounded-md nlp:border nlp:border-border nlp:px-3 nlp:py-2 nlp:text-sm nlp:font-medium nlp:hover:bg-accent/10"
                             >
                                 <ShieldCheck className="nlp:size-4" aria-hidden />
-                                Manage links
+                                Manage services
                             </PanelLink>
                         )}
                     </div>
@@ -130,7 +123,7 @@ export default function LaunchpadScreen() {
 
             {servers.error && (
                 <Alert type="warning" title="Pterodactyl servers could not be loaded.">
-                    {httpErrorToHuman(servers.error)} Links remain available.
+                    {httpErrorToHuman(servers.error)} Links and agent entries remain available.
                 </Alert>
             )}
 
@@ -140,18 +133,20 @@ export default function LaunchpadScreen() {
                 </Alert>
             )}
 
-            {(catalog.isLoading || servers.isLoading) && visible.length === 0 ? (
+            {(catalog.isPending || servers.isPending) && visible.length === 0 ? (
                 <Spinner centered size="large" />
             ) : visible.length === 0 ? (
+                catalog.error ? null : (
                 <Card>
                     <div className="nlp:flex nlp:flex-col nlp:items-center nlp:gap-2 nlp:py-10 nlp:text-center">
                         <ServerIcon className="nlp:size-8 nlp:text-muted-foreground" aria-hidden />
                         <h2 className="nlp:text-lg nlp:font-semibold">No services configured</h2>
                         <p className="nlp:max-w-md nlp:text-sm nlp:text-muted-foreground">
-                            An administrator can add links and Pterodactyl servers from the Launchpad links screen.
+                            An administrator can add links, Pterodactyl servers, and host agent services from the Launchpad services screen.
                         </p>
                     </div>
                 </Card>
+                )
             ) : (
                 <>
                     <div className="nlp:grid nlp:gap-3 nlp:sm:grid-cols-2 nlp:xl:grid-cols-5">
@@ -178,7 +173,13 @@ export default function LaunchpadScreen() {
                                         server={service.server_uuid ? serversByUuid.get(service.server_uuid) : undefined}
                                         permissions={catalog.data?.permissions ?? {}}
                                         health={healthById[String(service.id)]}
-                                        onDetails={() => setDetailId(service.id)}
+                                        onDetails={() => {
+                                            void navigate({
+                                                extension: 'nulaunchpad',
+                                                screen: 'launchpad-service',
+                                                params: { service: String(service.id) },
+                                            });
+                                        }}
                                     />
                                 ))}
                             </div>
@@ -191,13 +192,6 @@ export default function LaunchpadScreen() {
                             {health.data?.checked_at && ` Last checked ${new Date(health.data.checked_at).toLocaleTimeString()}.`}
                         </p>
                     )}
-
-                    <ServiceDetailDialog
-                        service={detailService}
-                        server={detailServer}
-                        health={detailService ? healthById[String(detailService.id)] : undefined}
-                        onClose={() => setDetailId(null)}
-                    />
                 </>
             )}
         </PageContentBlock>

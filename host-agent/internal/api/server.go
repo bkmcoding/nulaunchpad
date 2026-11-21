@@ -16,13 +16,15 @@ import (
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/auth"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/health"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/inventory"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/metrics"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
 )
 
 const (
-	APIVersion            = "1.1"
-	AgentVersion          = "0.2.0"
+	APIVersion            = "1.3"
+	AgentVersion          = "0.5.0"
 	SigningRevision       = 2
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second
@@ -30,7 +32,7 @@ const (
 )
 
 var (
-	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop)$`)
+	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop|models|models/load|models/unload)$`)
 	operationPath = regexp.MustCompile(`^/v1/operations/(op_[A-Za-z0-9_-]{20,64})$`)
 )
 
@@ -41,6 +43,8 @@ type Server struct {
 	Audit     *audit.Logger
 	Launchd   launchd.Provider
 	Probe     health.Probe
+	Inventory inventory.Source
+	Metrics   *metrics.Sampler
 	StartedAt time.Time
 	Now       func() time.Time
 	UID       int
@@ -62,6 +66,8 @@ func New(cfg config.Config, keys map[string][]byte, replay auth.Replay, auditor 
 		Audit:            auditor,
 		Launchd:          launchd.Provider{UID: uid, Runner: launchd.ExecRunner{UID: uid}},
 		Probe:            health.NewProbe(),
+		Inventory:        inventory.NewSource(),
+		Metrics:          metrics.NewSampler(),
 		StartedAt:        time.Now().UTC(),
 		Now:              time.Now,
 		UID:              uid,
@@ -107,13 +113,15 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, status, code, message := readBody(r)
+	allowBody := route.action == "models/load" || route.action == "models/unload"
+	body, status, code, message := readBody(r, allowBody)
 	if status != 0 {
 		s.writeError(w, requestID, status, code, message)
 		return
 	}
 
-	control := route.action == "start" || route.action == "stop"
+	control := route.action == "start" || route.action == "stop" ||
+		route.action == "models/load" || route.action == "models/unload"
 	verifier := auth.Verifier{Keys: s.Keys, Replay: s.Replay, Now: s.Now}
 	verified, err := verifier.Verify(r.Method, r.URL.RequestURI(), r.Header, body, auth.VerifyOptions{Control: control})
 	if err != nil {
@@ -126,10 +134,18 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, verified.RequestID, http.StatusOK, s.host())
 	case path == "/v1/services" && r.Method == http.MethodGet:
 		s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{"services": s.services()})
+	case path == "/v1/host/metrics" && r.Method == http.MethodGet:
+		s.hostMetrics(w, r, verified)
+	case route.serviceID != "" && route.action == "models/load":
+		s.modelControl(w, r, verified, route.serviceID, "load", body)
+	case route.serviceID != "" && route.action == "models/unload":
+		s.modelControl(w, r, verified, route.serviceID, "unload", body)
 	case route.operationID != "" && r.Method == http.MethodGet:
 		s.operation(w, verified, route.operationID)
 	case route.serviceID != "" && route.action == "health":
 		s.health(w, verified, route.serviceID)
+	case route.serviceID != "" && route.action == "models":
+		s.models(w, verified, route.serviceID)
 	case route.serviceID != "":
 		s.control(w, r, verified, route.serviceID, route.action)
 	default:
@@ -150,10 +166,17 @@ func (s *Server) matchRoute(path string) (routeMatch, bool) {
 		return routeMatch{methods: []string{http.MethodGet}}, true
 	case "/v1/services":
 		return routeMatch{methods: []string{http.MethodGet}}, true
+	case "/v1/host/metrics":
+		return routeMatch{methods: []string{http.MethodGet}}, true
 	}
 
 	if match := servicePath.FindStringSubmatch(path); len(match) == 3 {
-		return routeMatch{methods: []string{http.MethodPost}, serviceID: match[1], action: match[2]}, true
+		method := http.MethodPost
+		if match[2] == "models" {
+			method = http.MethodGet
+		}
+
+		return routeMatch{methods: []string{method}, serviceID: match[1], action: match[2]}, true
 	}
 
 	if match := operationPath.FindStringSubmatch(path); len(match) == 2 {
@@ -234,6 +257,191 @@ func (s *Server) health(w http.ResponseWriter, context auth.Context, serviceID s
 		"key_id":     context.KeyID,
 		"service_id": service.ID,
 		"result":     string(result.State),
+	})
+}
+
+// models reads the fixed LM Studio inventory endpoint for one allowlisted
+// service. The response carries only the allowlisted fields, and upstream
+// failures are reported as a 200 with a message so the Panel can render them.
+func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID string) {
+	service, ok := s.service(serviceID)
+	if !ok {
+		s.writeError(w, verified.RequestID, http.StatusNotFound, "service_not_found", "The requested service is not configured.")
+		return
+	}
+
+	if !service.HasAction("models") || service.Models == nil {
+		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model inventory reads.")
+		return
+	}
+
+	models, message := s.Inventory.Fetch(context.Background(), *service.Models)
+	if models == nil {
+		models = []inventory.Model{}
+	}
+	sizes := s.Inventory.ModelSizes(context.Background())
+	for index := range models {
+		if size, ok := sizes[models[index].ID]; ok {
+			value := size
+			models[index].SizeBytes = &value
+		}
+	}
+
+	var messagePtr *string
+	result := "ok"
+	if message != "" {
+		result = "error"
+		messagePtr = &message
+	}
+
+	s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{
+		"service_id": service.ID,
+		"models":     models,
+		"message":    messagePtr,
+	})
+
+	s.Audit.Write("models", map[string]any{
+		"request_id":  verified.RequestID,
+		"key_id":      verified.KeyID,
+		"service_id":  service.ID,
+		"result":      result,
+		"model_count": len(models),
+	})
+}
+
+// modelControl loads or unloads one LM Studio model through the configured
+// http service. The identifier arrives in a JSON body and is posted to LM
+// Studio's fixed v1 paths, so the agent never becomes a general proxy. The
+// operation is queued and the load runs in the background, so a slow load never
+// holds a Panel request open behind its proxy timeout.
+func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified auth.Context, serviceID, action string, body []byte) {
+	service, ok := s.service(serviceID)
+	if !ok {
+		s.writeError(w, verified.RequestID, http.StatusNotFound, "service_not_found", "The requested service is not configured.")
+		return
+	}
+
+	if !service.HasAction(action) || service.Models == nil || service.Kind != "http" {
+		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model load or unload requests.")
+		return
+	}
+
+	var payload struct {
+		Model      string `json:"model"`
+		InstanceID string `json:"instance_id"`
+	}
+	if len(body) == 0 || json.Unmarshal(body, &payload) != nil {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "The request body must be a JSON object naming a model or instance.")
+		return
+	}
+
+	identifier := inventory.Identifier(payload.Model)
+	if action == "unload" {
+		identifier = inventory.Identifier(payload.InstanceID)
+	}
+	if identifier == "" {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_model", "The model or instance identifier is not valid.")
+		return
+	}
+
+	if s.Operations == nil {
+		s.writeError(w, verified.RequestID, http.StatusServiceUnavailable, "unavailable", "The operation store is unavailable.")
+		return
+	}
+
+	idempotencyHash := operations.HashIdempotencyKey(verified.IdempotencyKey)
+	if existing, found, err := s.Operations.Lookup(verified.KeyID, idempotencyHash, serviceID, action); err != nil {
+		s.writeError(w, verified.RequestID, http.StatusConflict, "idempotency_conflict", "The idempotency key was used for another request.")
+		return
+	} else if found {
+		s.writeOperation(w, verified.RequestID, existing, operationStatus(existing))
+		return
+	}
+
+	operation, created, err := s.Operations.Claim(
+		verified.KeyID, idempotencyHash, serviceID, action,
+		verified.RequestID, remoteIP(r), s.now(),
+	)
+	if err != nil {
+		s.writeControlClaimError(w, verified.RequestID, err)
+		return
+	}
+	if !created {
+		s.writeOperation(w, verified.RequestID, operation, operationStatus(operation))
+		return
+	}
+
+	operation, _ = s.Operations.GetAny(operation.ID)
+	s.writeOperation(w, verified.RequestID, operation, http.StatusAccepted)
+
+	go s.executeModelControl(operation.ID, *service.Models, action, identifier)
+}
+
+// executeModelControl runs one queued LM Studio control action. The load
+// timeout belongs to this background context, not to the HTTP request that
+// accepted the operation.
+func (s *Server) executeModelControl(operationID string, target config.ModelsConfig, action, identifier string) {
+	operation, ok := s.Operations.GetAny(operationID)
+	if !ok || operation.State != operations.Queued {
+		return
+	}
+
+	if err := s.Operations.Start(operationID, s.now()); err != nil {
+		return
+	}
+
+	timeout := time.Duration(target.EffectiveLoadTimeoutMS())*time.Millisecond + 5*time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var message string
+	if action == "load" {
+		_, message = s.Inventory.Load(ctx, target, identifier)
+	} else {
+		_, message = s.Inventory.Unload(ctx, target, identifier)
+	}
+
+	if message != "" {
+		code := "upstream_error"
+		if ctx.Err() != nil {
+			code = "upstream_timeout"
+		}
+		s.finishModel(operation, operations.Failed, code, message)
+		return
+	}
+
+	s.finishModel(operation, operations.Succeeded, "", "")
+}
+
+func (s *Server) finishModel(operation operations.Operation, state operations.State, code, message string) {
+	var codePtr, messagePtr *string
+	if code != "" {
+		codePtr = &code
+	}
+	if message != "" {
+		messagePtr = &message
+	}
+
+	if err := s.Operations.Finish(operation.ID, state, codePtr, messagePtr, s.now()); err != nil {
+		return
+	}
+
+	s.Audit.Write("model_control", map[string]any{
+		"request_id":   operation.RequestID,
+		"key_id":       operation.KeyID,
+		"service_id":   operation.ServiceID,
+		"action":       operation.Action,
+		"result":       string(state),
+		"operation_id": operation.ID,
+		"error_code":   code,
+	})
+}
+
+// hostMetrics returns one cached reading of the Mac's CPU, memory and GPU.
+// Reads are not audited: the Panel polls this while a page is open.
+func (s *Server) hostMetrics(w http.ResponseWriter, r *http.Request, verified auth.Context) {
+	s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{
+		"metrics": s.Metrics.Sample(r.Context()),
 	})
 }
 
@@ -332,7 +540,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, context auth.Co
 func (s *Server) writeControlClaimError(w http.ResponseWriter, requestID string, err error) {
 	switch {
 	case errors.Is(err, operations.ErrOperationInProgress):
-		s.writeError(w, requestID, http.StatusConflict, "operation_in_progress", "This service already has an operation in progress.")
+		s.writeError(w, requestID, http.StatusConflict, "control_in_progress", "Another control action for this service is already running. Wait for it to finish, then retry.")
 	case errors.Is(err, operations.ErrIdempotencyConflict):
 		s.writeError(w, requestID, http.StatusConflict, "idempotency_conflict", "The idempotency key was used for another request.")
 	default:
@@ -364,6 +572,13 @@ func (s *Server) execute(operationID string) {
 	service, ok := s.service(operation.ServiceID)
 	if !ok || !service.HasAction(operation.Action) {
 		s.finish(operation, operations.Failed, "target_unavailable", "The configured service is no longer available.")
+		return
+	}
+
+	if service.Kind != "launchd" {
+		// Model operations are resumed only by the request that accepted them;
+		// after a restart their identifier is gone and they cannot be replayed.
+		s.finish(operation, operations.Failed, "operation_interrupted", "The agent restarted before this operation completed.")
 		return
 	}
 
@@ -790,7 +1005,7 @@ func (s *Server) service(id string) (config.Service, bool) {
 	return config.Service{}, false
 }
 
-func readBody(r *http.Request) ([]byte, int, string, string) {
+func readBody(r *http.Request, allowBody bool) ([]byte, int, string, string) {
 	if r.ContentLength > maxRequestBody {
 		return nil, http.StatusRequestEntityTooLarge, "payload_too_large", "The request body is too large."
 	}
@@ -805,7 +1020,7 @@ func readBody(r *http.Request) ([]byte, int, string, string) {
 		return nil, http.StatusRequestEntityTooLarge, "payload_too_large", "The request body is too large."
 	}
 
-	if len(body) != 0 {
+	if len(body) != 0 && !allowBody {
 		return nil, http.StatusBadRequest, "invalid_request", "This endpoint requires an empty request body."
 	}
 

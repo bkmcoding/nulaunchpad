@@ -9,15 +9,42 @@ and start/stop for existing allowlisted per-user LaunchAgents.
 - HMAC-SHA256 verification with the contract 1.1 / wire revision 2 canonical
   string.
 - Persistent nonce file so a restart does not re-accept a replayed request.
-- Allowlisted `http` health services and `launchd` services with explicit
-  `health`, `start`, and/or `stop` actions. HTTP services cannot be controlled.
+- Allowlisted `http` services and `launchd` services with explicit `health`,
+  `models`, `load`, `unload`, `start`, and/or `stop` actions. HTTP services
+  cannot be started or stopped; `load` and `unload` are HTTP-only.
+- A models-only `http` service may omit `[services.health]`; the `health`
+  action still requires a valid health block.
+- An opt-in read-only `models` action for `http` services. It only calls the
+  configured `/api/v0/models` path, returns allowlisted fields (`id`, `type`,
+  `state`, `quantization`), and advertises `inventory.http` in `/v1/host`. It
+  sends no credential, so the target must accept unauthenticated reads.
+- The same inventory adds `size_bytes` from the LM Studio CLI index
+  (`~/.lmstudio/bin/lms ls --json`), which is the only local source of model
+  sizes. A missing CLI or index leaves sizes null without failing the read.
+- Opt-in `load` and `unload` actions for the same `http` service. They post a
+  bounded identifier in a signed JSON body to LM Studio's fixed
+  `/api/v1/models/load` and `/api/v1/models/unload` paths and advertise
+  `models.control`. LM Studio 0.4.0 or newer is required; a 404 becomes a clear
+  version message instead of a silent failure. The model id never enters a URL,
+  so the action cannot become a general proxy. The agent queues the operation,
+  answers `202` immediately, runs the LM Studio call in the background, and
+  reports the result through `GET /v1/operations/{id}`.
+- `GET /v1/host/metrics`, a cached reading of the Mac's CPU, memory, and GPU
+  load. It is always advertised as `metrics.host` and needs no configuration.
+  CPU comes from `top`; memory pressure from
+  `kern.memorystatus_vm_pressure_level`, available memory from `vm_stat`, and
+  swap from `sysctl`; GPU utilization comes from `ioreg`, which needs no root.
+  Unreadable values stay null rather than 0.
 - `GET /v1/host`, `GET /v1/services`, `POST /v1/services/{id}/health`,
-  `POST /v1/services/{id}/start`, `POST /v1/services/{id}/stop`, and
-  `GET /v1/operations/{id}`.
+  `GET /v1/services/{id}/models`, `POST /v1/services/{id}/models/load`,
+  `POST /v1/services/{id}/models/unload`, `POST /v1/services/{id}/start`,
+  `POST /v1/services/{id}/stop`, and `GET /v1/operations/{id}`.
 - A durable file-backed operation/idempotency store, per-service lock, strict
   pre-dispatch audit, launchd bootstrap/kickstart/bootout, a 30-second operation
   deadline, and restart recovery (`running` becomes terminal `unknown`, never
-  re-dispatched).
+  re-dispatched). Model load/unload operations share the store and the
+  per-service lock, so a second control request for the same service is
+  rejected while one is running.
 - No queue worker, configuration-write endpoint, plist creation, shell, or
   arbitrary command action.
 
@@ -42,6 +69,9 @@ the operation file directory, the audit directory, and each key file as the
 service user. A key file contains
 unpadded base64url secret material without a trailing newline and must contain
 at least 32 decoded bytes.
+
+Service IDs are unique. When a launchd entry already uses `lmstudio`, give the
+inventory entry a distinct ID such as `lmstudio-inventory`.
 
 The agent binds to one explicit private or loopback address. Do not bind
 `0.0.0.0` or expose it to the public internet. It does not enable CORS and the

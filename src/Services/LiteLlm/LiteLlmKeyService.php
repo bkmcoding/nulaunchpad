@@ -264,7 +264,7 @@ final class LiteLlmKeyService
     private function configuration(ExtensionSettingsRegistry $settings): array
     {
         $config = $settings->get('nulaunchpad');
-        $base = $this->normaliseBaseUrl($config->get('litellm_base_url', ''));
+        $base = HttpUrl::origin($config->get('litellm_base_url', ''));
         $key = $config->get('litellm_management_key', '');
 
         if (! is_string($key) || trim($key) === '' || strlen($key) > 4096 || preg_match('/[\r\n]/', $key)) {
@@ -463,28 +463,5 @@ final class LiteLlmKeyService
         $timestamp = strtotime($value);
 
         return $timestamp === false ? null : gmdate('Y-m-d H:i:s', $timestamp);
-    }
-
-    private function normaliseBaseUrl(mixed $value): ?string
-    {
-        if (! is_string($value) || trim($value) === '') {
-            return null;
-        }
-
-        $value = trim($value);
-        $parts = parse_url($value);
-
-        if (! is_array($parts)
-            || ! in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
-            || ! isset($parts['host'])
-            || isset($parts['user'])
-            || isset($parts['pass'])
-            || isset($parts['query'])
-            || isset($parts['fragment'])
-            || ! in_array((string) ($parts['path'] ?? ''), ['', '/'], true)) {
-            return null;
-        }
-
-        return rtrim($value, '/');
     }
 }

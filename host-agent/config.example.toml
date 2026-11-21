@@ -25,6 +25,21 @@ url = "http://127.0.0.1:9931/health"
 expected_status = 200
 timeout_ms = 3000
 
+# Read-only LM Studio model inventory. The models action only ever calls the
+# fixed /api/v0/models path and returns allowlisted fields. Service IDs must be
+# unique: use "lmstudio-inventory" when a launchd service already uses
+# "lmstudio". A models-only HTTP service does not need a [services.health]
+# block; add the "health" action and a block if you also want a readiness probe.
+[[services]]
+id = "lmstudio-inventory"
+name = "LM Studio inventory"
+kind = "http"
+actions = ["models"]
+
+[services.models]
+url = "http://127.0.0.1:1234/api/v0/models"
+timeout_ms = 4000
+
 # A controllable per-user LaunchAgent. The agent validates that the plist is a
 # regular, non-symlink file directly under ~/Library/LaunchAgents, is owned by
 # the agent user, is not group/world writable, contains this exact Label, and

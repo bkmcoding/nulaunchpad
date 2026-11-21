@@ -74,3 +74,18 @@ jobs:
 
       - name: Run LiteLLM details tests
         run: php tests/php/litellm_test.php
+
+      - name: Run LiteLLM service mapping guard tests
+        run: php tests/php/litellm_service_mapping_guard_test.php
+
+      - name: Run data backup mapping guard tests
+        run: php tests/php/data_backup_mapping_guard_test.php
+
+      - name: Run data backup access-key tests
+        run: php tests/php/data_backup_access_keys_test.php
+
+      - name: Run LiteLLM key controller tests
+        run: php tests/php/litellm_key_controller_test.php
+
+      - name: Run Cloudflare access-key controller tests
+        run: php tests/php/access_key_controller_test.php

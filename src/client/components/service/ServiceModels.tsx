@@ -1,0 +1,465 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Badge, Button, httpErrorToHuman, toast } from '@pterodactyl/sdk';
+import {
+    getAgentMetrics,
+    getAdminLiteLlmModelMap,
+    getAdminLmStudioOperation,
+    getAdminLmStudioModels,
+    loadAdminLmStudioModel,
+    unloadAdminLmStudioModel,
+} from '../../api';
+import { formatBytes, lmStudioRoutingCoverage, pressureLabel } from '../../logic';
+import type {
+    LmStudioOperation,
+    LmStudioOperationState,
+    LmStudioRoutingCoverage,
+    Tone,
+} from '../../types';
+import { ServiceSection } from './ServicePrimitives';
+
+type TrackedOperation = { id: string; action: 'load' | 'unload'; model: string };
+
+function isTerminalOperation(state: LmStudioOperationState): boolean {
+    return state === 'succeeded' || state === 'failed' || state === 'noop' || state === 'unknown';
+}
+
+export function LmStudioModelsSection({
+    serviceId,
+    pollIntervalMs = 2_000,
+}: {
+    serviceId: number;
+    pollIntervalMs?: number;
+}) {
+    const queryClient = useQueryClient();
+    const [tracked, setTracked] = useState<TrackedOperation | null>(null);
+    const [conflict, setConflict] = useState<string | null>(null);
+    const inventoryQuery = useQuery({
+        queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
+        queryFn: () => getAdminLmStudioModels(serviceId),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const modelMapQuery = useQuery({
+        queryKey: ['nulaunchpad', 'litellm-model-map', serviceId],
+        queryFn: () => getAdminLiteLlmModelMap(serviceId),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const metricsQuery = useQuery({
+        queryKey: ['nulaunchpad', 'host-metrics'],
+        queryFn: getAgentMetrics,
+        refetchInterval: 15_000,
+        staleTime: 5_000,
+        retry: false,
+    });
+    const memory = metricsQuery.data?.metrics.memory;
+    const availableBytes = memory?.available_bytes ?? null;
+    const refreshInventory = () => queryClient.invalidateQueries({
+        queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
+    });
+    const finish = (operation: LmStudioOperation, action: 'load' | 'unload', model: string) => {
+        setTracked(null);
+
+        if (operation.state === 'succeeded' || operation.state === 'noop') {
+            toast.success(`${model} is ${action === 'load' ? 'loaded' : 'unloaded'}.`);
+        } else {
+            toast.error(operation.message || `${action === 'load' ? 'Load' : 'Unload'} failed.`);
+        }
+
+        void refreshInventory();
+    };
+    const load = useMutation({
+        mutationFn: (model: string) => loadAdminLmStudioModel(serviceId, model),
+        onMutate: () => setConflict(null),
+        onSuccess: (response, model) => {
+            if (response.operation) {
+                if (isTerminalOperation(response.operation.state)) {
+                    finish(response.operation, 'load', model);
+                } else {
+                    setTracked({ id: response.operation.id, action: 'load', model });
+                }
+
+                return;
+            }
+
+            if (response.result?.message) {
+                toast.error(response.result.message);
+            } else {
+                toast.success(`${model} is loaded.`);
+            }
+            void refreshInventory();
+        },
+        onError: (error) => {
+            const message = httpErrorToHuman(error);
+            setConflict(message);
+            toast.error(message);
+        },
+    });
+    const unload = useMutation({
+        mutationFn: (instanceId: string) => unloadAdminLmStudioModel(serviceId, instanceId),
+        onMutate: () => setConflict(null),
+        onSuccess: (response, instanceId) => {
+            if (response.operation) {
+                if (isTerminalOperation(response.operation.state)) {
+                    finish(response.operation, 'unload', instanceId);
+                } else {
+                    setTracked({ id: response.operation.id, action: 'unload', model: instanceId });
+                }
+
+                return;
+            }
+
+            if (response.result?.message) {
+                toast.error(response.result.message);
+            } else {
+                toast.success(`${instanceId} is unloaded.`);
+            }
+            void refreshInventory();
+        },
+        onError: (error) => {
+            const message = httpErrorToHuman(error);
+            setConflict(message);
+            toast.error(message);
+        },
+    });
+    const polling = useQuery({
+        queryKey: ['nulaunchpad', 'lmstudio-operation', serviceId, tracked?.id],
+        queryFn: () => getAdminLmStudioOperation(serviceId, tracked!.id),
+        enabled: tracked !== null,
+        refetchInterval: tracked ? pollIntervalMs : false,
+        staleTime: 0,
+        retry: false,
+    });
+
+    useEffect(() => {
+        if (!tracked || !polling.data || !isTerminalOperation(polling.data.state)) {
+            return;
+        }
+
+        finish(polling.data, tracked.action, tracked.model);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [polling.data]);
+
+    useEffect(() => {
+        if (!tracked || !polling.isError) {
+            return;
+        }
+
+        setTracked(null);
+        toast.error(httpErrorToHuman(polling.error));
+        void refreshInventory();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [polling.isError, polling.error]);
+
+    const busy = load.isPending || unload.isPending || tracked !== null;
+    const pendingMessage = load.isPending && load.variables
+        ? `Loading ${load.variables}…`
+        : unload.isPending && unload.variables
+            ? `Unloading ${unload.variables}…`
+            : tracked
+                ? `${tracked.action === 'load' ? 'Loading' : 'Unloading'} ${tracked.model}…`
+                : null;
+    const inventoryModels = inventoryQuery.data?.models ?? [];
+    const modelMapEntries = modelMapQuery.data?.models ?? [];
+    const inventoryNote = inventoryQuery.isPending
+        ? 'Reading LM Studio models…'
+        : inventoryQuery.isError || !inventoryQuery.data
+            ? `The LM Studio model list could not be read.${
+                inventoryQuery.isError ? ` ${httpErrorToHuman(inventoryQuery.error)}` : ''
+            }`
+            : inventoryQuery.data.message
+                ?? (inventoryModels.length === 0 ? 'LM Studio reported no downloaded models.' : null);
+    const routingCoverage = inventoryQuery.isSuccess
+        && modelMapQuery.isSuccess
+        && inventoryQuery.data.message === null
+        && modelMapQuery.data.message === null
+        ? lmStudioRoutingCoverage(inventoryModels, modelMapEntries)
+        : null;
+    const routingNote = modelMapQuery.isPending
+        ? 'Reading LiteLLM routes…'
+        : modelMapQuery.isError || !modelMapQuery.data
+            ? 'The LiteLLM alias-to-upstream map could not be read, so routing coverage is unavailable.'
+            : modelMapQuery.data.message;
+    const hasRoutingData = inventoryModels.length > 0 || modelMapEntries.length > 0;
+
+    return (
+        <>
+            <ServiceSection title="LM Studio models">
+                <p className="nlp:text-sm nlp:text-muted-foreground">
+                    Downloaded models and whether LM Studio has them in memory. Loading a model
+                    needs LM Studio 0.4.0 or newer.
+                </p>
+                <div className="nlp:mt-3 nlp:flex nlp:flex-wrap nlp:items-baseline nlp:gap-x-3 nlp:gap-y-1 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3">
+                    <span className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                        Available memory
+                    </span>
+                    {memory ? (
+                        <>
+                            <span className="nlp:text-lg nlp:font-semibold">{formatBytes(memory.available_bytes)}</span>
+                            <span className="nlp:text-xs nlp:text-muted-foreground">
+                                of {formatBytes(memory.total_bytes)} · pressure {pressureLabel(memory.pressure)}
+                            </span>
+                            <span className="nlp:ml-auto nlp:text-xs nlp:text-muted-foreground">
+                                Loads are checked against this reading.
+                            </span>
+                        </>
+                    ) : metricsQuery.isPending ? (
+                        <span className="nlp:text-xs nlp:text-muted-foreground">Reading host memory…</span>
+                    ) : (
+                        <span className="nlp:text-xs nlp:text-muted-foreground">
+                            Could not be read, so fit checks are disabled. {httpErrorToHuman(metricsQuery.error)}
+                        </span>
+                    )}
+                </div>
+                {conflict ? (
+                    <div
+                        role="status"
+                        className="nlp:mt-3 nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3"
+                    >
+                        <Badge tone="warning" variant="soft">Control in progress</Badge>
+                        <span className="nlp:min-w-0 nlp:flex-1 nlp:text-sm nlp:text-muted-foreground">
+                            {conflict}
+                        </span>
+                        <Button
+                            isSecondary
+                            size="xsmall"
+                            type="button"
+                            onClick={() => {
+                                setConflict(null);
+                                void refreshInventory();
+                            }}
+                        >
+                            Refresh
+                        </Button>
+                    </div>
+                ) : null}
+                {pendingMessage ? (
+                    <p role="status" aria-live="polite" className="nlp:mt-3 nlp:text-sm nlp:text-muted-foreground">
+                        {pendingMessage} This can take a minute or more, and the list refreshes when it finishes.
+                    </p>
+                ) : null}
+                {inventoryNote ? (
+                    <p role="status" className="nlp:mt-3 nlp:text-sm nlp:text-muted-foreground">
+                        {inventoryNote}
+                    </p>
+                ) : (
+                    <div className="nlp:mt-3 nlp:overflow-hidden nlp:rounded-lg nlp:border nlp:border-border">
+                        <table className="nlp:w-full nlp:table-fixed nlp:text-left nlp:text-xs">
+                            <thead className="nlp:bg-sunken/40 nlp:text-muted-foreground">
+                                <tr>
+                                    <th scope="col" className="nlp:w-[40%] nlp:px-3 nlp:py-2 nlp:font-medium">Model</th>
+                                    <th scope="col" className="nlp:w-[16%] nlp:px-3 nlp:py-2 nlp:font-medium">State</th>
+                                    <th scope="col" className="nlp:px-3 nlp:py-2 nlp:font-medium">Details</th>
+                                    <th scope="col" className="nlp:w-[16%] nlp:px-3 nlp:py-2 nlp:text-right nlp:font-medium">
+                                        Actions
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody className="nlp:divide-y nlp:divide-border">
+                                {inventoryModels.map((model) => {
+                                    const loaded = model.state.toLowerCase() === 'loaded';
+                                    const isRowLoading = (load.isPending && load.variables === model.id)
+                                        || (tracked?.action === 'load' && tracked.model === model.id);
+                                    const isRowUnloading = (unload.isPending && unload.variables === model.id)
+                                        || (tracked?.action === 'unload' && tracked.model === model.id);
+                                    const sizeBytes = typeof model.size_bytes === 'number' && model.size_bytes > 0
+                                        ? model.size_bytes
+                                        : null;
+                                    const fits = sizeBytes === null || availableBytes === null
+                                        ? null
+                                        : sizeBytes <= availableBytes;
+
+                                    return (
+                                        <tr key={model.id}>
+                                            <td className="nlp:px-3 nlp:py-2 nlp:align-top">
+                                                <code className="nlp:break-all">{model.id}</code>
+                                            </td>
+                                            <td className="nlp:px-3 nlp:py-2 nlp:align-top">
+                                                <Badge tone={loaded ? 'success' : 'neutral'} variant="soft">
+                                                    {loaded ? 'Loaded' : 'Not loaded'}
+                                                </Badge>
+                                            </td>
+                                            <td className="nlp:px-3 nlp:py-2 nlp:align-top nlp:text-muted-foreground">
+                                                {model.type}
+                                                {model.quantization ? ` · ${model.quantization}` : ''}
+                                                {sizeBytes !== null ? ` · ${formatBytes(sizeBytes)}` : ''}
+                                                {fits === false ? (
+                                                    <div className="nlp:mt-1">
+                                                        <Badge tone="warning" variant="soft">
+                                                            Won&apos;t fit in available memory
+                                                        </Badge>
+                                                    </div>
+                                                ) : null}
+                                            </td>
+                                            <td className="nlp:px-3 nlp:py-2 nlp:text-right nlp:align-top">
+                                                {loaded ? (
+                                                    <Button
+                                                        isSecondary
+                                                        size="xsmall"
+                                                        type="button"
+                                                        aria-label={`Unload ${model.id}`}
+                                                        aria-busy={isRowUnloading || undefined}
+                                                        disabled={busy}
+                                                        onClick={() => unload.mutate(model.id)}
+                                                    >
+                                                        {isRowUnloading ? 'Unloading…' : 'Unload'}
+                                                    </Button>
+                                                ) : (
+                                                    <Button
+                                                        size="xsmall"
+                                                        type="button"
+                                                        aria-label={`Load ${model.id}`}
+                                                        aria-busy={isRowLoading || undefined}
+                                                        disabled={busy || fits === false}
+                                                        onClick={() => load.mutate(model.id)}
+                                                    >
+                                                        {isRowLoading ? 'Loading…' : 'Load'}
+                                                    </Button>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </ServiceSection>
+            {routingCoverage && hasRoutingData ? (
+                <RoutingCoverageSection coverage={routingCoverage} />
+            ) : routingNote ? (
+                <p role="status" className="nlp:text-sm nlp:text-muted-foreground">
+                    {routingNote}
+                </p>
+            ) : null}
+        </>
+    );
+}
+
+function RoutingCoverageSection({ coverage }: { coverage: LmStudioRoutingCoverage }) {
+    return (
+        <ServiceSection title="Routing coverage">
+            <p className="nlp:text-sm nlp:text-muted-foreground">
+                Downloaded LM Studio models compared with LiteLLM&apos;s alias-to-upstream map.
+                Provider prefixes such as <code>openai/</code> are ignored when matching.
+            </p>
+            <div className="nlp:mt-4 nlp:grid nlp:min-w-0 nlp:gap-2">
+                <RoutingCoverageGroup
+                    testId="routing-downloaded-routed"
+                    tone="success"
+                    label="Downloaded and routed"
+                    count={coverage.routed.length}
+                    unit="model"
+                    empty="No downloaded model is routed through LiteLLM."
+                >
+                    {coverage.routed.map(({ model, aliases }) => (
+                        <div
+                            key={model.id}
+                            className="nlp:flex nlp:min-w-0 nlp:max-w-full nlp:flex-wrap nlp:items-baseline nlp:gap-2"
+                        >
+                            <code className="nlp:min-w-0 nlp:break-all nlp:text-xs">{model.id}</code>
+                            <span className="nlp:text-xs nlp:text-muted-foreground">
+                                via {aliases.join(', ')}
+                            </span>
+                        </div>
+                    ))}
+                </RoutingCoverageGroup>
+                <RoutingCoverageGroup
+                    testId="routing-downloaded-unrouted"
+                    tone="warning"
+                    label="Downloaded but not routed"
+                    count={coverage.unrouted.length}
+                    unit="model"
+                    empty="Every downloaded model has a LiteLLM route."
+                >
+                    {coverage.unrouted.map((model) => (
+                        <code
+                            key={model.id}
+                            className="nlp:min-w-0 nlp:break-all nlp:text-xs"
+                        >
+                            {model.id}
+                        </code>
+                    ))}
+                </RoutingCoverageGroup>
+                <RoutingCoverageGroup
+                    testId="routing-routed-missing"
+                    tone="neutral"
+                    label="Routed without a download"
+                    count={coverage.missing.length}
+                    unit="route"
+                    empty="Every LiteLLM route points at a downloaded model."
+                >
+                    {coverage.missing.map((route) => (
+                        <div
+                            key={route.upstream}
+                            className="nlp:flex nlp:min-w-0 nlp:max-w-full nlp:flex-wrap nlp:items-baseline nlp:gap-2"
+                        >
+                            <code className="nlp:min-w-0 nlp:break-all nlp:text-xs">{route.upstream}</code>
+                            <span className="nlp:text-xs nlp:text-muted-foreground">
+                                via {route.aliases.join(', ')}
+                            </span>
+                        </div>
+                    ))}
+                </RoutingCoverageGroup>
+            </div>
+            {coverage.missing.length > 0 && (
+                <p className="nlp:mt-3 nlp:text-xs nlp:text-muted-foreground">
+                    LiteLLM can also route to models outside LM Studio, such as TTS or cloud
+                    providers, so a route without a local download is not always a problem.
+                </p>
+            )}
+            {coverage.unroutedEmbeddings.length > 0 && (
+                <p className="nlp:mt-3 nlp:text-xs nlp:text-muted-foreground">
+                    {`${coverage.unroutedEmbeddings.length} downloaded embedding `}
+                    {`${coverage.unroutedEmbeddings.length === 1 ? 'model is' : 'models are'}`}
+                    {' '}not counted as a routing gap; embeddings are often used directly by local apps.
+                </p>
+            )}
+            {coverage.unmappedRoutes > 0 && (
+                <p className="nlp:mt-3 nlp:text-xs nlp:text-muted-foreground">
+                    {coverage.unmappedRoutes} LiteLLM route{coverage.unmappedRoutes === 1 ? '' : 's'}
+                    {' '}{coverage.unmappedRoutes === 1 ? 'has' : 'have'} no upstream model and
+                    cannot be compared with the inventory.
+                </p>
+            )}
+        </ServiceSection>
+    );
+}
+
+function RoutingCoverageGroup({
+    testId,
+    tone,
+    label,
+    count,
+    unit,
+    empty,
+    children,
+}: {
+    testId: string;
+    tone: Tone;
+    label: string;
+    count: number;
+    unit: 'model' | 'route';
+    empty: string;
+    children: ReactNode;
+}) {
+    return (
+        <div
+            data-testid={testId}
+            className="nlp:min-w-0 nlp:max-w-full nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3"
+        >
+            <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:justify-between nlp:gap-2">
+                <Badge tone={tone} variant="soft">{label}</Badge>
+                <span className="nlp:text-xs nlp:font-medium nlp:text-muted-foreground">
+                    {count} {unit}{count === 1 ? '' : 's'}
+                </span>
+            </div>
+            {count === 0 ? (
+                <p className="nlp:mt-2 nlp:text-sm nlp:text-muted-foreground">{empty}</p>
+            ) : (
+                <div className="nlp:mt-2 nlp:grid nlp:min-w-0 nlp:gap-1.5">{children}</div>
+            )}
+        </div>
+    );
+}

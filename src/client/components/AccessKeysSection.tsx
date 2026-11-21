@@ -7,6 +7,7 @@ import {
     getAdminLiteLlmKeys,
     revokeAdminLiteLlmKey,
 } from '../api';
+import { apiErrorMessage, formatTimestamp } from '../logic';
 import type { LaunchpadService, LiteLlmAccessKey } from '../types';
 import { ExtensionSettingsLink } from './ExtensionSettingsLink';
 
@@ -31,10 +32,14 @@ const durationOptions = [
 export function AccessKeysSection({
     service,
     models,
+    modelsLoading = false,
+    modelsError = false,
     adminUrl,
 }: {
     service: LaunchpadService;
     models: string[];
+    modelsLoading?: boolean;
+    modelsError?: boolean;
     adminUrl?: string | null;
 }) {
     const queryClient = useQueryClient();
@@ -60,7 +65,8 @@ export function AccessKeysSection({
 
     const management = keys.data?.management;
     const ready = Boolean(management?.ready);
-    const createDisabled = !ready || models.length === 0 || creating;
+    const modelsMissing = models.length === 0;
+    const createDisabled = !ready || modelsLoading || modelsMissing || creating;
 
     const resetCreateForm = () => {
         setLabel('');
@@ -108,8 +114,11 @@ export function AccessKeysSection({
             await queryClient.invalidateQueries({
                 queryKey: ['nulaunchpad', 'litellm-keys', service.id],
             });
+            await queryClient.invalidateQueries({
+                queryKey: ['nulaunchpad', 'admin-services'],
+            });
         } catch (error) {
-            setCreateError(errorMessage(error));
+            setCreateError(apiErrorMessage(error, 'The key-management request failed.'));
             setCreateSetupIssue(isKeyManagementError(error));
         } finally {
             setCreating(false);
@@ -140,8 +149,11 @@ export function AccessKeysSection({
             await queryClient.invalidateQueries({
                 queryKey: ['nulaunchpad', 'litellm-keys', service.id],
             });
+            await queryClient.invalidateQueries({
+                queryKey: ['nulaunchpad', 'admin-services'],
+            });
         } catch (error) {
-            setRevokeError(errorMessage(error));
+            setRevokeError(apiErrorMessage(error, 'The key-management request failed.'));
         } finally {
             setRevokePending(false);
         }
@@ -183,9 +195,9 @@ export function AccessKeysSection({
 
             {keys.error ? (
                 <Alert type="danger" title="Access keys are unavailable">
-                    {errorMessage(keys.error)}
+                    {apiErrorMessage(keys.error, 'The key-management request failed.')}
                 </Alert>
-            ) : keys.isLoading && !keys.data ? (
+            ) : keys.isPending && !keys.data ? (
                 <p className="nlp:mt-3 nlp:text-sm nlp:text-muted-foreground">Reading access keys…</p>
             ) : management && !management.ready ? (
                 <KeyManagementSetup
@@ -195,9 +207,11 @@ export function AccessKeysSection({
                 />
             ) : null}
 
-            {!keys.isLoading && models.length === 0 && (
+            {!modelsLoading && modelsMissing && (
                 <p className="nlp:mt-3 nlp:text-xs nlp:text-muted-foreground">
-                    Model aliases are unavailable, so new keys cannot be created yet. Check the gateway details above.
+                    {modelsError
+                        ? 'The gateway model list could not be read, so new keys cannot be created yet.'
+                        : 'The gateway reports no model aliases, so new keys cannot be created yet. Check the Gateway tab.'}
                 </p>
             )}
 
@@ -469,7 +483,7 @@ function KeyManagementSetup({
                                 href={adminUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="nlp:font-medium nlp:text-accent-foreground nlp:underline nlp:underline-offset-4"
+                                className="nlp:font-medium nlp:text-foreground nlp:underline nlp:underline-offset-4"
                             >
                                 LiteLLM Admin UI
                             </a>
@@ -485,7 +499,7 @@ function KeyManagementSetup({
                 <li className="nlp:break-words">
                     Open <ExtensionSettingsLink /> and save the key as
                     {' '}<code className="nlp:break-all nlp:rounded nlp:bg-sunken/60 nlp:px-1">litellm_management_key</code>,
-                    then reopen Details or reload this page.
+                    then reload this page.
                 </li>
             </ol>
             <details className="nlp:mt-3 nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3">
@@ -524,27 +538,6 @@ function isKeyManagementError(error: unknown): boolean {
     const code = candidate.response?.data?.error?.code;
 
     return code === 'key_management_forbidden' || code === 'key_management_unavailable';
-}
-
-function errorMessage(error: unknown): string {
-    if (typeof error === 'object' && error !== null) {
-        const candidate = error as { message?: unknown; response?: { data?: { error?: { message?: unknown } } } };
-        const serverMessage = candidate.response?.data?.error?.message;
-        if (typeof serverMessage === 'string' && serverMessage !== '') {
-            return serverMessage;
-        }
-        if (typeof candidate.message === 'string' && candidate.message !== '') {
-            return candidate.message;
-        }
-    }
-
-    return 'The key-management request failed.';
-}
-
-function formatTimestamp(value: string): string {
-    const date = new Date(value);
-
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
 async function copyText(value: string): Promise<void> {

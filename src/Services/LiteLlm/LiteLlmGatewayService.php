@@ -31,9 +31,9 @@ final class LiteLlmGatewayService
         bool $rootAdmin,
     ): array {
         $config = $settings->get('nulaunchpad');
-        $baseUrl = $this->normaliseBaseUrl($config->get('litellm_base_url', ''));
+        $baseUrl = HttpUrl::origin($config->get('litellm_base_url', ''));
         $adminUrl = $rootAdmin
-            ? $this->normaliseAdminUrl($config->get('litellm_admin_url', ''))
+            ? HttpUrl::url($config->get('litellm_admin_url', ''))
             : null;
 
         if ($baseUrl === null) {
@@ -182,41 +182,6 @@ final class LiteLlmGatewayService
         }
 
         return $models;
-    }
-
-    private function normaliseBaseUrl(mixed $value): ?string
-    {
-        $url = $this->normaliseHttpUrl($value, false);
-
-        return $url === null ? null : rtrim($url, '/');
-    }
-
-    private function normaliseAdminUrl(mixed $value): ?string
-    {
-        return $this->normaliseHttpUrl($value, true);
-    }
-
-    private function normaliseHttpUrl(mixed $value, bool $allowPath): ?string
-    {
-        if (! is_string($value) || trim($value) === '') {
-            return null;
-        }
-
-        $value = trim($value);
-        $parts = parse_url($value);
-
-        if (! is_array($parts)
-            || ! in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
-            || ! isset($parts['host'])
-            || isset($parts['user'])
-            || isset($parts['pass'])
-            || isset($parts['query'])
-            || isset($parts['fragment'])
-            || (! $allowPath && ! in_array((string) ($parts['path'] ?? ''), ['', '/'], true))) {
-            return null;
-        }
-
-        return $value;
     }
 
     /**

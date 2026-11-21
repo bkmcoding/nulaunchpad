@@ -1,0 +1,767 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactElement } from 'react';
+import { AccessKeysSection } from '../src/client/components/AccessKeysSection';
+import { ComfyUiAccessKeysSection } from '../src/client/components/ComfyUiAccessKeysSection';
+import { ServiceConnectSection } from '../src/client/components/service/ServiceConnect';
+import { LiteLlmGatewaySection } from '../src/client/components/service/ServiceGateway';
+import { HostMetricsSection } from '../src/client/components/service/ServiceHostMetrics';
+import { LmStudioModelsSection } from '../src/client/components/service/ServiceModels';
+import {
+    ServerDetailSection,
+    ServiceHealthSection,
+    ServiceMetadataSection,
+} from '../src/client/components/service/ServiceOverview';
+import type {
+    AccessKey,
+    LaunchpadService,
+    LiteLlmAccessKey,
+} from '../src/client/types';
+import {
+    createAdminAccessKey,
+    createAdminLiteLlmKey,
+    getAdminAccessKeys,
+    getAdminLiteLlmKeys,
+    getAdminLiteLlmModelMap,
+    getAdminLmStudioModels,
+    getAdminLmStudioOperation,
+    getAgentMetrics,
+    loadAdminLmStudioModel,
+    revokeAdminAccessKey,
+    revokeAdminLiteLlmKey,
+    unloadAdminLmStudioModel,
+} from '../src/client/api';
+import { makeServer } from './helpers';
+
+vi.mock('../src/client/api', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../src/client/api')>();
+
+    return {
+        ...actual,
+        getAdminLiteLlmKeys: vi.fn(),
+        getAdminLiteLlmModelMap: vi.fn(),
+        getAdminLmStudioModels: vi.fn(),
+        getAdminLmStudioOperation: vi.fn(),
+        createAdminLiteLlmKey: vi.fn(),
+        revokeAdminLiteLlmKey: vi.fn(),
+        getAdminAccessKeys: vi.fn(),
+        createAdminAccessKey: vi.fn(),
+        revokeAdminAccessKey: vi.fn(),
+        getAgentMetrics: vi.fn(),
+        loadAdminLmStudioModel: vi.fn(),
+        unloadAdminLmStudioModel: vi.fn(),
+    };
+});
+
+const link: LaunchpadService = {
+    id: 1,
+    label: 'Jellyfin',
+    kind: 'link',
+    url: 'https://user:secret@jellyfin.test/app?token=secret#frag',
+    server_uuid: null,
+    icon: 'film',
+    group_label: 'Media',
+    sort_order: 1,
+    health_enabled: true,
+    allow_private: false,
+};
+
+const agent: LaunchpadService = {
+    id: 2,
+    label: 'LiteLLM',
+    kind: 'agent',
+    url: null,
+    api_base_url: 'https://llm.example.test',
+    api_auth_mode: 'none',
+    agent_service_id: 'litellm',
+    server_uuid: null,
+    icon: 'bot',
+    group_label: 'AI',
+    sort_order: 2,
+    health_enabled: true,
+    allow_private: false,
+    agent_state: 'running',
+    agent_actions: ['health', 'start', 'stop'],
+    can_control: false,
+};
+
+const securedAgent: LaunchpadService = {
+    ...agent,
+    api_base_url: 'https://llm.bkmcoding.com/v1',
+    api_auth_mode: 'cloudflare_access_caddy_basic',
+};
+
+const comfyAgent: LaunchpadService = {
+    ...agent,
+    id: 4,
+    label: 'ComfyUI',
+    agent_service_id: 'comfyui',
+    api_base_url: 'https://comfy.example.test',
+    api_auth_mode: 'cloudflare_access_caddy_basic',
+};
+
+const cloudflareKey: AccessKey = {
+    id: 1,
+    provider: 'cloudflare_access',
+    label: 'Living room',
+    client_id: 'created-client.access',
+    expires_at: null,
+    created_at: '2026-11-18T00:00:00Z',
+    created_by: 1,
+    revoked_at: null,
+    status: 'active',
+};
+
+const liteLlmKey: LiteLlmAccessKey = {
+    id: 1,
+    alias: 'nulaunchpad-2-local-chat-1234abcd',
+    label: 'Local chat',
+    models: ['local-llm'],
+    max_budget: 5,
+    duration: '30d',
+    expires_at: '2026-12-17T00:00:00Z',
+    created_at: '2026-11-17T00:00:00Z',
+    created_by: 1,
+    revoked_at: null,
+    status: 'active',
+};
+
+const server = makeServer();
+const serverService: LaunchpadService = {
+    id: 3,
+    label: 'Valheim',
+    kind: 'pterodactyl',
+    url: null,
+    server_uuid: server.attributes.uuid,
+    icon: 'gamepad-2',
+    group_label: 'Games',
+    sort_order: 3,
+    health_enabled: false,
+    allow_private: false,
+};
+
+function renderSection(element: ReactElement) {
+    return render(
+        <QueryClientProvider
+            client={new QueryClient({
+                defaultOptions: {
+                    queries: { retry: false },
+                    mutations: { retry: false },
+                },
+            })}
+        >
+            {element}
+        </QueryClientProvider>
+    );
+}
+
+function operation(action: 'load' | 'unload', state: 'running' | 'succeeded' = 'succeeded') {
+    return {
+        id: 'op_' + 'a'.repeat(32),
+        service_id: 'lmstudio-inventory',
+        action,
+        state,
+        accepted_at: '2026-11-21T01:00:00Z',
+        started_at: '2026-11-21T01:00:00Z',
+        finished_at: state === 'running' ? null : '2026-11-21T01:00:04Z',
+        error_code: null,
+        message: null,
+    };
+}
+
+beforeEach(() => {
+    vi.mocked(getAdminLiteLlmKeys).mockResolvedValue({
+        keys: [],
+        management: { configured: true, ready: true, message: null },
+    });
+    vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({ message: null, models: [] });
+    vi.mocked(getAdminLmStudioModels).mockResolvedValue({ message: null, models: [] });
+    vi.mocked(loadAdminLmStudioModel).mockResolvedValue({
+        operation: operation('load'),
+        result: null,
+    });
+    vi.mocked(unloadAdminLmStudioModel).mockResolvedValue({
+        operation: operation('unload'),
+        result: null,
+    });
+    vi.mocked(getAdminLmStudioOperation).mockResolvedValue(operation('load'));
+    vi.mocked(getAgentMetrics).mockResolvedValue({
+        metrics: {
+            cpu: { usage_percent: 22, load_average: [3.15, 4.6, 3.8] },
+            memory: {
+                total_bytes: 68719476736,
+                available_bytes: 34359738368,
+                swap_used_bytes: 2147483648,
+                pressure: 'normal',
+            },
+            gpu: {
+                model: 'Apple M1 Max',
+                utilization_percent: 18,
+                memory_used_bytes: 1073741824,
+            },
+        },
+    });
+    vi.mocked(createAdminLiteLlmKey).mockResolvedValue({
+        key: 'sk-test-onetime',
+        access_key: liteLlmKey,
+    });
+    vi.mocked(revokeAdminLiteLlmKey).mockResolvedValue(undefined);
+    vi.mocked(getAdminAccessKeys).mockResolvedValue({
+        keys: [],
+        provider: { id: 'cloudflare_access', configured: true, ready: true, message: null },
+    });
+    vi.mocked(createAdminAccessKey).mockResolvedValue({
+        credentials: {
+            client_id: 'created-client.access',
+            client_secret: 'created-secret-once',
+        },
+        access_key: cloudflareKey,
+    });
+    vi.mocked(revokeAdminAccessKey).mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+});
+
+describe('service page sections', () => {
+    it('shows sanitized metadata and health without URL credentials or query values', () => {
+        renderSection(
+            <>
+                <ServiceMetadataSection service={link} />
+                <ServiceHealthSection
+                    service={link}
+                    health={{
+                        state: 'up',
+                        http_status: 200,
+                        latency_ms: 24,
+                        checked_at: '2026-11-15T00:00:00Z',
+                        message: null,
+                    }}
+                />
+            </>
+        );
+
+        expect(screen.getByText('https://jellyfin.test/app')).toBeInTheDocument();
+        expect(screen.getByText('Up')).toBeInTheDocument();
+        expect(screen.getByText('HTTP status')).toBeInTheDocument();
+        expect(screen.getByText('24 ms')).toBeInTheDocument();
+        expect(document.body.textContent).not.toContain('secret');
+        expect(document.body.textContent).not.toContain('token=');
+    });
+
+    it('renders server metadata and resources', () => {
+        renderSection(<ServerDetailSection server={server} service={serverService} />);
+
+        expect(screen.getByText('node-1')).toBeInTheDocument();
+        expect(screen.getByText('abc12345')).toBeInTheDocument();
+        expect(screen.getByText('Running')).toBeInTheDocument();
+        expect(screen.getByText('512 MiB')).toBeInTheDocument();
+    });
+
+    it('renders and copies OpenAI-compatible endpoints with the configured auth guidance', async () => {
+        const user = userEvent.setup();
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        });
+        renderSection(<ServiceConnectSection service={securedAgent} />);
+
+        expect(screen.getByText('Use with your app')).toBeInTheDocument();
+        expect(screen.getAllByText('https://llm.bkmcoding.com/v1').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('https://llm.bkmcoding.com/v1/models').length).toBeGreaterThan(0);
+        expect(screen.getAllByText(/CF-Access-Client-Id: \$CF_ACCESS_CLIENT_ID/).length)
+            .toBeGreaterThan(0);
+        expect(screen.getAllByText(/Authorization: Basic/).length).toBeGreaterThan(0);
+        expect(document.body.textContent).not.toContain('Authorization: Bearer');
+        expect(document.body.textContent).not.toContain('sk-');
+
+        await user.click(screen.getByRole('button', { name: 'Copy OPENAI_BASE_URL' }));
+
+        expect(writeText).toHaveBeenCalledWith('https://llm.bkmcoding.com/v1');
+    });
+
+    it('does not infer gateway auth for a generic API endpoint', () => {
+        renderSection(<ServiceConnectSection service={agent} />);
+
+        expect(screen.getAllByText('https://llm.example.test/v1/models').length).toBeGreaterThan(0);
+        expect(screen.getByText(/authentication required by your deployment/)).toBeInTheDocument();
+        expect(screen.queryByText(/CF-Access-Client/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Authorization: Basic/)).not.toBeInTheDocument();
+    });
+
+    it('renders copyable ComfyUI paths with placeholder auth headers', async () => {
+        const user = userEvent.setup();
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        });
+        renderSection(<ServiceConnectSection service={comfyAgent} />);
+
+        expect(screen.getByText('ComfyUI API access')).toBeInTheDocument();
+        expect(screen.getAllByText('https://comfy.example.test/upload/image').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('wss://comfy.example.test/ws').length).toBeGreaterThan(0);
+        expect(screen.queryByText(/\/v1\/models/)).not.toBeInTheDocument();
+        expect(document.body.textContent).not.toContain('created-secret-once');
+        expect(document.body.textContent).not.toContain('sk-');
+
+        await user.click(screen.getByRole('button', { name: 'Copy Upload endpoint' }));
+
+        expect(writeText).toHaveBeenCalledWith(
+            'https://comfy.example.test/upload/image'
+        );
+    });
+
+    it('reveals a newly created LiteLLM key once and requires confirmation before dismissing it', async () => {
+        const user = userEvent.setup();
+        renderSection(
+            <AccessKeysSection service={agent} models={['local-llm']} adminUrl={null} />
+        );
+
+        await screen.findByText('No access keys created by NuLaunchpad yet.');
+        const create = screen.getByRole('button', { name: 'Create key' });
+        await waitFor(() => expect(create).toBeEnabled());
+        await user.click(create);
+        await user.type(screen.getByLabelText('Name'), 'Local chat');
+        await user.click(screen.getByRole('checkbox', { name: 'local-llm' }));
+        await user.click(screen.getByRole('button', { name: 'Create access key' }));
+
+        expect(await screen.findByText('You will not see this key again')).toBeInTheDocument();
+        expect(screen.getByDisplayValue('sk-test-onetime')).toBeInTheDocument();
+        expect(createAdminLiteLlmKey).toHaveBeenCalledWith(2, {
+            label: 'Local chat',
+            models: ['local-llm'],
+            duration: null,
+            max_budget: null,
+        });
+
+        const secretDialog = screen.getByRole('dialog', { name: 'Access key created' });
+        const done = within(secretDialog).getByRole('button', { name: 'Done' });
+        expect(secretDialog).toHaveAttribute('data-prevent-external-close', 'true');
+        expect(done).toBeDisabled();
+
+        await user.click(within(secretDialog).getByRole('button', { name: 'Dismiss Access key created' }));
+        expect(screen.getByDisplayValue('sk-test-onetime')).toBeInTheDocument();
+
+        await user.click(within(secretDialog).getByRole('checkbox', { name: /I copied this key/ }));
+        await user.click(done);
+
+        expect(screen.queryByDisplayValue('sk-test-onetime')).not.toBeInTheDocument();
+    });
+
+    it('explains missing LiteLLM key management and disables creation', async () => {
+        vi.mocked(getAdminLiteLlmKeys).mockResolvedValue({
+            keys: [],
+            management: {
+                configured: false,
+                ready: false,
+                message: 'Set litellm_management_key in the NuLaunchpad extension settings.',
+            },
+        });
+
+        renderSection(
+            <AccessKeysSection service={agent} models={['local-llm']} adminUrl={null} />
+        );
+
+        expect(await screen.findByText('Key management needs setup')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Create key' })).toBeDisabled();
+        expect(document.body.textContent).not.toContain('sk-');
+    });
+
+    it('creates a ComfyUI key and reveals the client secret once', async () => {
+        const user = userEvent.setup();
+        renderSection(<ComfyUiAccessKeysSection service={comfyAgent} />);
+
+        await screen.findByText('No access keys created by NuLaunchpad yet.');
+        const create = screen.getByRole('button', { name: 'Create key' });
+        await waitFor(() => expect(create).toBeEnabled());
+        await user.click(create);
+        await user.type(screen.getByLabelText('Name'), 'Living room');
+        await user.click(screen.getByRole('button', { name: 'Create access key' }));
+
+        expect(await screen.findByText('You will not see the client secret again')).toBeInTheDocument();
+        expect(screen.getByDisplayValue('created-secret-once')).toBeInTheDocument();
+        expect(createAdminAccessKey).toHaveBeenCalledWith(4, {
+            label: 'Living room',
+            duration: null,
+        });
+
+        const secretDialog = screen.getByRole('dialog', { name: 'Access key created' });
+        expect(within(secretDialog).getByRole('button', { name: 'Done' })).toBeDisabled();
+        await user.click(
+            within(secretDialog).getByRole('checkbox', {
+                name: /I copied the client ID and client secret/,
+            })
+        );
+        await user.click(within(secretDialog).getByRole('button', { name: 'Done' }));
+
+        expect(screen.queryByDisplayValue('created-secret-once')).not.toBeInTheDocument();
+    });
+
+    it('confirms revocation before invalidating a managed LiteLLM key', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLiteLlmKeys).mockResolvedValue({
+            keys: [liteLlmKey],
+            management: { configured: true, ready: true, message: null },
+        });
+        renderSection(
+            <AccessKeysSection service={agent} models={['local-llm']} adminUrl={null} />
+        );
+
+        await user.click(await screen.findByRole('button', { name: 'Revoke Local chat' }));
+
+        expect(screen.getByRole('dialog', { name: 'Revoke access key?' })).toBeInTheDocument();
+        expect(revokeAdminLiteLlmKey).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: 'Revoke key' }));
+
+        await waitFor(() => {
+            expect(revokeAdminLiteLlmKey).toHaveBeenCalledWith(2, liteLlmKey.alias);
+        });
+    });
+
+    it('does not claim an empty LiteLLM model map before the model map query settles', async () => {
+        vi.mocked(getAdminLiteLlmModelMap).mockReturnValue(
+            new Promise<Awaited<ReturnType<typeof getAdminLiteLlmModelMap>>>(() => {})
+        );
+
+        renderSection(
+            <LiteLlmGatewaySection
+                serviceId={2}
+                details={{
+                    checked_at: '2026-11-15T00:00:00Z',
+                    gateway: { state: 'up', http_status: 200, latency_ms: 24, message: null },
+                    models: [],
+                    admin_url: null,
+                }}
+                loading={false}
+                refreshing={false}
+                error={null}
+            />
+        );
+
+        expect(await screen.findByText('Reading model aliases…')).toBeInTheDocument();
+        expect(screen.queryByText('LiteLLM returned an empty model map.')).not.toBeInTheDocument();
+    });
+
+    it('shows a reading state instead of an empty LM Studio inventory before queries settle', async () => {
+        vi.mocked(getAdminLmStudioModels).mockReturnValue(
+            new Promise<Awaited<ReturnType<typeof getAdminLmStudioModels>>>(() => {})
+        );
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText('Reading LM Studio models…')).toBeInTheDocument();
+        expect(screen.queryByText('LM Studio reported no downloaded models.')).not.toBeInTheDocument();
+        expect(screen.queryByText('Routing coverage')).not.toBeInTheDocument();
+    });
+
+    it('waits for the model map before rendering routing coverage', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null }],
+        });
+        vi.mocked(getAdminLiteLlmModelMap).mockReturnValue(
+            new Promise<Awaited<ReturnType<typeof getAdminLiteLlmModelMap>>>(() => {})
+        );
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText('local-llm')).toBeInTheDocument();
+        expect(screen.getByText('Reading LiteLLM routes…')).toBeInTheDocument();
+        expect(screen.queryByText('Routing coverage')).not.toBeInTheDocument();
+        expect(screen.queryByText('Downloaded but not routed')).not.toBeInTheDocument();
+    });
+
+    it('explains when the model map fails instead of hiding routing coverage', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null }],
+        });
+        vi.mocked(getAdminLiteLlmModelMap).mockRejectedValue(new Error('Model map unavailable'));
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText('local-llm')).toBeInTheDocument();
+        expect(await screen.findByText(
+            'The LiteLLM alias-to-upstream map could not be read, so routing coverage is unavailable.'
+        )).toBeInTheDocument();
+        expect(screen.queryByText('Routing coverage')).not.toBeInTheDocument();
+    });
+
+    it('shows the underlying error when the model inventory cannot be read', async () => {
+        vi.mocked(getAdminLmStudioModels).mockRejectedValue(
+            new Error('The host agent could not be reached.')
+        );
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText(
+            'The LM Studio model list could not be read. The host agent could not be reached.'
+        )).toBeInTheDocument();
+    });
+
+    it('loads a downloaded model on demand and refreshes the inventory', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm');
+        });
+        await waitFor(() => {
+            expect(getAdminLmStudioModels).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    it('shows progress and blocks other controls while a load is running', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+                { id: 'local-tts', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+        let finish: ((result: Awaited<ReturnType<typeof loadAdminLmStudioModel>>) => void) | undefined;
+        vi.mocked(loadAdminLmStudioModel).mockImplementation(() => new Promise((resolve) => {
+            finish = resolve;
+        }));
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        expect(await screen.findByRole('button', { name: 'Load local-llm' })).toHaveTextContent('Loading…');
+        expect(screen.getByRole('status')).toHaveTextContent('Loading local-llm');
+        expect(screen.getByRole('button', { name: 'Unload local-tts' })).toBeDisabled();
+
+        finish?.({
+            operation: operation('load'),
+            result: null,
+        });
+
+        await waitFor(() => {
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        });
+    });
+
+    it('shows progress while an unload is running', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+                { id: 'local-tts', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+        let finish: ((result: Awaited<ReturnType<typeof unloadAdminLmStudioModel>>) => void) | undefined;
+        vi.mocked(unloadAdminLmStudioModel).mockImplementation(() => new Promise((resolve) => {
+            finish = resolve;
+        }));
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Unload local-llm' }));
+
+        expect(await screen.findByRole('button', { name: 'Unload local-llm' })).toHaveTextContent('Unloading…');
+        expect(screen.getByRole('status')).toHaveTextContent('Unloading local-llm');
+        expect(screen.getByRole('button', { name: 'Load local-tts' })).toBeDisabled();
+
+        finish?.({
+            operation: operation('unload'),
+            result: null,
+        });
+
+        await waitFor(() => {
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        });
+    });
+
+    it('shows a control-in-progress conflict from another administrator', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null }],
+        });
+        vi.mocked(loadAdminLmStudioModel).mockRejectedValue(
+            new Error('Another administrator is already loading or unloading a model on this host. Wait for it to finish, then retry.'),
+        );
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        expect(await screen.findByText('Control in progress')).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Another administrator is already loading');
+        expect(screen.getByText('Not loaded')).toBeInTheDocument();
+    });
+
+    it('polls the agent operation until the model load finishes', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: 42949672960 }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText("Won't fit in available memory")).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Load local-llm' })).toBeDisabled();
+    });
+
+    it('polls the agent operation until the model load finishes', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null }],
+        });
+        vi.mocked(loadAdminLmStudioModel).mockResolvedValue({
+            operation: operation('load', 'running'),
+            result: null,
+        });
+        vi.mocked(getAdminLmStudioOperation)
+            .mockResolvedValueOnce(operation('load', 'running'))
+            .mockResolvedValue(operation('load'));
+
+        renderSection(<LmStudioModelsSection serviceId={2} pollIntervalMs={10} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        expect(await screen.findByText(/Loading local-llm/)).toBeInTheDocument();
+        await waitFor(() => {
+            expect(getAdminLmStudioOperation).toHaveBeenCalledWith(2, operation('load').id);
+        });
+        await waitFor(() => {
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        }, { timeout: 2_000 });
+    });
+
+    it('shows available host memory next to the model list', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: 21474836480 }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText('Available memory')).toBeInTheDocument();
+        expect(await screen.findByText('32.0 GiB')).toBeInTheDocument();
+        expect(screen.getByText(/of 64.0 GiB/)).toBeInTheDocument();
+        expect(screen.getByText(/Loads are checked against this reading/)).toBeInTheDocument();
+    });
+
+    it('unloads a loaded model from the inventory table', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Unload local-llm' }));
+
+        await waitFor(() => {
+            expect(unloadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm');
+        });
+    });
+
+    it('surfaces a load failure without claiming the model is in memory', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: null, size_bytes: null }],
+        });
+        vi.mocked(loadAdminLmStudioModel).mockResolvedValue({
+            operation: null,
+            result: {
+                message: 'LM Studio does not support model load or unload requests. Update LM Studio to 0.4.0 or newer.',
+                model: null,
+                status: null,
+                instance_id: null,
+                load_time_seconds: null,
+            },
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalled();
+        });
+        expect(await screen.findByText('Not loaded')).toBeInTheDocument();
+    });
+
+    it('renders CPU, memory and GPU load for the host agent Mac', async () => {
+        renderSection(<HostMetricsSection />);
+
+        expect(await screen.findByText('22.0%')).toBeInTheDocument();
+        expect(screen.getByText('Normal')).toBeInTheDocument();
+        expect(screen.getByText('18.0%')).toBeInTheDocument();
+        expect(screen.getByText(/Load average 3.15 \/ 4.60 \/ 3.80/)).toBeInTheDocument();
+        expect(screen.getByText(/32.0 GiB available of 64.0 GiB/)).toBeInTheDocument();
+        expect(screen.getByText(/1.00 GiB GPU memory/)).toBeInTheDocument();
+        expect(screen.getByText(/Apple M1 Max/)).toBeInTheDocument();
+    });
+
+    it('explains unavailable host metrics instead of showing zero load', async () => {
+        vi.mocked(getAgentMetrics).mockRejectedValue(new Error('agent disabled'));
+
+        renderSection(<HostMetricsSection />);
+
+        expect(await screen.findByText(/Host metrics are unavailable/)).toBeInTheDocument();
+        expect(screen.queryByText('0.0%')).not.toBeInTheDocument();
+    });
+
+    it('does not report missing gateway aliases on the Access tab while models load', () => {
+        vi.mocked(getAdminLiteLlmKeys).mockReturnValue(
+            new Promise<Awaited<ReturnType<typeof getAdminLiteLlmKeys>>>(() => {})
+        );
+
+        renderSection(
+            <AccessKeysSection service={agent} models={[]} modelsLoading adminUrl={null} />
+        );
+
+        expect(screen.getByText('Reading access keys…')).toBeInTheDocument();
+        expect(screen.queryByText(/Model aliases are unavailable/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/gateway reports no model aliases/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/gateway model list could not be read/)).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Create key' })).toBeDisabled();
+    });
+
+    it('explains a failed gateway model list instead of claiming there are no aliases', async () => {
+        renderSection(
+            <AccessKeysSection service={agent} models={[]} modelsError adminUrl={null} />
+        );
+
+        expect(await screen.findByText('No access keys created by NuLaunchpad yet.')).toBeInTheDocument();
+        expect(screen.getByText(
+            'The gateway model list could not be read, so new keys cannot be created yet.'
+        )).toBeInTheDocument();
+        expect(screen.queryByText(/gateway reports no model aliases/)).not.toBeInTheDocument();
+    });
+
+    it('shows a reading state for ComfyUI access keys before the key list settles', () => {
+        vi.mocked(getAdminAccessKeys).mockReturnValue(
+            new Promise<Awaited<ReturnType<typeof getAdminAccessKeys>>>(() => {})
+        );
+
+        renderSection(<ComfyUiAccessKeysSection service={comfyAgent} />);
+
+        expect(screen.getByText('Reading access keys…')).toBeInTheDocument();
+        expect(screen.queryByText('No access keys created by NuLaunchpad yet.')).not.toBeInTheDocument();
+        expect(screen.queryByText('Access keys are unavailable')).not.toBeInTheDocument();
+    });
+});

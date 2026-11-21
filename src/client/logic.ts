@@ -6,6 +6,9 @@ import type {
     HealthResult,
     HealthState,
     LaunchpadService,
+    LiteLlmModelMapEntry,
+    LmStudioModel,
+    LmStudioRoutingCoverage,
     ServerState,
     ServiceInput,
     AgentControlUnavailableReason,
@@ -39,18 +42,25 @@ export function formatBytes(bytes: number | null | undefined): string {
     return `${value.toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2)} ${unit}`;
 }
 
-export function formatMegabytes(megabytes: number | null | undefined): string {
-    if (megabytes === null || megabytes === undefined) {
-        return '—';
-    }
-
-    return formatBytes(megabytes * 1024 * 1024);
-}
-
 export function formatPercent(value: number | null | undefined): string {
     return value === null || value === undefined || !Number.isFinite(value)
         ? '—'
         : `${value.toFixed(1)}%`;
+}
+
+export function pressureLabel(
+    pressure: 'normal' | 'warning' | 'critical' | null | undefined
+): string {
+    switch (pressure) {
+        case 'normal':
+            return 'Normal';
+        case 'warning':
+            return 'Warning';
+        case 'critical':
+            return 'Critical';
+        default:
+            return 'Unknown';
+    }
 }
 
 export function formatUptime(milliseconds: number | null | undefined): string {
@@ -77,6 +87,42 @@ export function formatUptime(milliseconds: number | null | undefined): string {
     }
 
     return `${minutes}m`;
+}
+
+export function formatTimestamp(value: string): string {
+    const date = new Date(value);
+
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+export function formatRelativeAge(value: string, now = Date.now()): string {
+    const timestamp = new Date(value).getTime();
+
+    if (Number.isNaN(timestamp)) {
+        return 'at an unknown time';
+    }
+
+    const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
+
+    if (seconds < 10) {
+        return 'just now';
+    }
+
+    if (seconds < 60) {
+        return `${seconds}s ago`;
+    }
+
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) {
+        return `${minutes}m ago`;
+    }
+
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) {
+        return `${hours}h ago`;
+    }
+
+    return `${Math.floor(hours / 24)}d ago`;
 }
 
 export function serverState(server: SdkServer, resources?: SdkServerResources): ServerState {
@@ -184,27 +230,25 @@ export function completeHealthResults(
         checkedAt: string;
         errorMessage?: string;
         missingMessage?: string;
-        errorState?: HealthState;
-        missingState?: HealthState;
     }
 ): Record<string, HealthResult> {
-    if (options.loading) {
-        return results;
-    }
-
-    const completed = { ...results };
+    const completed: Record<string, HealthResult> = {};
 
     for (const id of healthIds) {
         const key = String(id);
+        const result = results[key];
 
-        if (completed[key]) {
+        if (result) {
+            completed[key] = result;
+            continue;
+        }
+
+        if (options.loading) {
             continue;
         }
 
         completed[key] = {
-            state: options.error
-                ? options.errorState ?? 'unknown'
-                : options.missingState ?? 'unknown',
+            state: 'unknown',
             http_status: null,
             latency_ms: null,
             checked_at: options.checkedAt,
@@ -527,6 +571,21 @@ export function validateServiceInput(input: ServiceInput): string[] {
     return errors;
 }
 
+export function apiErrorMessage(error: unknown, fallback: string): string {
+    if (typeof error === 'object' && error !== null) {
+        const candidate = error as { message?: unknown; response?: { data?: { error?: { message?: unknown } } } };
+        const serverMessage = candidate.response?.data?.error?.message;
+        if (typeof serverMessage === 'string' && serverMessage !== '') {
+            return serverMessage;
+        }
+        if (typeof candidate.message === 'string' && candidate.message !== '') {
+            return candidate.message;
+        }
+    }
+
+    return fallback;
+}
+
 export function activeAccessKeysMessage(error: unknown): string | null {
     if (typeof error !== 'object' || error === null) {
         return null;
@@ -536,11 +595,11 @@ export function activeAccessKeysMessage(error: unknown): string | null {
     const code = candidate.response?.data?.error?.code;
 
     if (code === 'active_litellm_keys') {
-        return 'This service has active managed LiteLLM access keys. Revoke them in LiteLLM Details → Access keys, then change the service type or agent mapping.';
+        return 'This service has active managed LiteLLM access keys. Revoke them on the service page under Access keys, then change the service type or agent mapping.';
     }
 
     if (code === 'active_access_keys') {
-        return 'This service has active or expired access keys. Revoke them in Details → Access keys, then change the service type or agent mapping.';
+        return 'This service has active or expired access keys. Revoke them on the service page under Access keys, then change the service type or agent mapping.';
     }
 
     return null;
@@ -573,7 +632,7 @@ export function toAdminPayload(input: ServiceInput): AdminServicePayload {
     };
 }
 
-export function isHttpUrl(value: string): boolean {
+function isHttpUrl(value: string): boolean {
     if (value.trim() === '') {
         return false;
     }
@@ -676,6 +735,97 @@ export function comfyUiEndpoints(value: string | null | undefined): ComfyUiEndpo
         prompt: `${base}/prompt`,
         websocket: `${wsBase}/ws`,
     };
+}
+
+const LM_STUDIO_PROVIDER_PREFIXES = [
+    'openai/',
+    'lm_studio/',
+];
+
+function upstreamCandidates(value: string | null): string[] {
+    const trimmed = value?.trim() ?? '';
+    if (trimmed === '') {
+        return [];
+    }
+
+    const candidates = [trimmed];
+    const lower = trimmed.toLowerCase();
+
+    for (const prefix of LM_STUDIO_PROVIDER_PREFIXES) {
+        if (lower.startsWith(prefix)) {
+            const stripped = trimmed.slice(prefix.length).trim();
+            if (stripped !== '') {
+                candidates.push(stripped);
+            }
+            break;
+        }
+    }
+
+    return candidates;
+}
+
+/**
+ * Compare downloaded LM Studio models with LiteLLM's alias-to-upstream map.
+ * Provider prefixes are removed for matching so an `openai/<model>` route
+ * matches the `<model>` ID reported by LM Studio.
+ */
+export function lmStudioRoutingCoverage(
+    models: LmStudioModel[],
+    entries: LiteLlmModelMapEntry[],
+): LmStudioRoutingCoverage {
+    const inventory = new Set(models.map((model) => model.id));
+    const aliasesByUpstream = new Map<string, string[]>();
+    const routes = new Map<string, string[]>();
+    let unmappedRoutes = 0;
+
+    for (const entry of entries) {
+        const candidates = upstreamCandidates(entry.upstream);
+        if (candidates.length === 0) {
+            unmappedRoutes += 1;
+            continue;
+        }
+
+        const upstream = candidates[0];
+        for (const candidate of candidates) {
+            const aliases = aliasesByUpstream.get(candidate) ?? [];
+            if (!aliases.includes(entry.alias)) {
+                aliases.push(entry.alias);
+            }
+            aliasesByUpstream.set(candidate, aliases);
+        }
+
+        const aliases = routes.get(upstream) ?? [];
+        if (!aliases.includes(entry.alias)) {
+            aliases.push(entry.alias);
+        }
+        routes.set(upstream, aliases);
+    }
+
+    const routed: LmStudioRoutingCoverage['routed'] = [];
+    const unrouted: LmStudioRoutingCoverage['unrouted'] = [];
+    const unroutedEmbeddings: LmStudioRoutingCoverage['unroutedEmbeddings'] = [];
+
+    for (const model of models) {
+        const aliases = aliasesByUpstream.get(model.id) ?? [];
+        if (aliases.length > 0) {
+            routed.push({ model, aliases });
+        } else if (model.type.toLowerCase() === 'embeddings') {
+            // Embeddings are commonly consumed directly by local apps, so an
+            // absent LiteLLM route is not a coverage gap worth warning about.
+            unroutedEmbeddings.push(model);
+        } else {
+            unrouted.push(model);
+        }
+    }
+
+    const missing: LmStudioRoutingCoverage['missing'] = [];
+    for (const [upstream, aliases] of routes) {
+        if (!upstreamCandidates(upstream).some((candidate) => inventory.has(candidate))) {
+            missing.push({ upstream, aliases });
+        }
+    }
+
+    return { routed, unrouted, unroutedEmbeddings, missing, unmappedRoutes };
 }
 
 export function usesCloudflareAccessBasicAuth(mode: ApiAuthMode | null | undefined): boolean {

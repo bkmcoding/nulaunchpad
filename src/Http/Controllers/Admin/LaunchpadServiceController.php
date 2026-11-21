@@ -222,6 +222,10 @@ class LaunchpadServiceController
             'allow_private' => (bool) $service->allow_private,
             'api_key_set' => $service->api_key_ciphertext !== null && $service->api_key_ciphertext !== '',
             'api_key_masked' => $this->apiKeyVault->mask($service->api_key_ciphertext),
+            'blocking_keys' => [
+                'litellm' => $this->managedKeys->activeCountForService($service->id),
+                'access' => $this->accessKeys->activeCountForService($service->id),
+            ],
         ];
     }
 }

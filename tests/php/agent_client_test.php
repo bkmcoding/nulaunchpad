@@ -8,6 +8,7 @@ require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentSigner.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentConfig.php';
 require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
+require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentClient.php';
 require __DIR__.'/../../src/Services/Agent/AgentDiscoveryService.php';
 
@@ -126,14 +127,24 @@ $discoveryTransport = new class([
         'capabilities' => ['health.http'],
     ], JSON_THROW_ON_ERROR),
     json_encode([
-        'services' => [[
-            'id' => 'llm',
-            'name' => 'Local LLM',
-            'kind' => 'launchd',
-            'actions' => ['health', 'start'],
-            'state' => 'unknown',
-            'last_health' => null,
-        ]],
+        'services' => [
+            [
+                'id' => 'llm',
+                'name' => 'Local LLM',
+                'kind' => 'launchd',
+                'actions' => ['health', 'start'],
+                'state' => 'unknown',
+                'last_health' => null,
+            ],
+            [
+                'id' => 'lmstudio',
+                'name' => 'LM Studio',
+                'kind' => 'http',
+                'actions' => ['models'],
+                'state' => 'unknown',
+                'last_health' => null,
+            ],
+        ],
     ], JSON_THROW_ON_ERROR),
 ]) implements AgentTransport {
     /** @var list<string> */
@@ -159,6 +170,258 @@ $discoveryTransport = new class([
 $discovery = (new AgentDiscoveryService())->discover(new HostAgentClient($config, $discoveryTransport));
 $assert($discovery['services'][0]['actions'] === ['health', 'start'], 'discovery did not retain control actions');
 $assert($discovery['services'][0]['id'] === 'llm', 'discovery did not return the LLM service');
+$assert($discovery['services'][1]['id'] === 'lmstudio', 'discovery dropped a models-only service');
+$assert($discovery['services'][1]['actions'] === ['models'], 'discovery did not retain the models action');
+
+$modelsBody = json_encode([
+    'service_id' => 'lmstudio',
+    'message' => null,
+    'models' => [[
+        'id' => 'google/gemma-4-e4b',
+        'type' => 'vlm',
+        'state' => 'not-loaded',
+        'quantization' => '8bit',
+    ]],
+], JSON_THROW_ON_ERROR);
+
+$modelsTransport = new class($modelsBody) implements AgentTransport {
+    /** @var list<array{method: string, url: string, headers: array<string, string>, body: string}> */
+    public array $requests = [];
+
+    public function __construct(private readonly string $body)
+    {
+    }
+
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        $this->requests[] = compact('method', 'url', 'headers', 'body');
+
+        return new AgentResponse(200, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], $this->body);
+    }
+};
+
+$inventory = (new HostAgentClient($config, $modelsTransport))->models('lmstudio');
+$modelsRequest = $modelsTransport->requests[0];
+$modelsPath = parse_url($modelsRequest['url'], PHP_URL_PATH);
+
+$assert($modelsRequest['method'] === 'GET', 'models request was not a GET');
+$assert($modelsPath === '/v1/services/lmstudio/models', 'models request target was '.$modelsPath);
+$assert(
+    $modelsRequest['url'] === 'https://agent.test/v1/services/lmstudio/models',
+    'models request URL was '.$modelsRequest['url'],
+);
+$assert($modelsRequest['body'] === '', 'models request sent a body');
+$assert(! isset($modelsRequest['headers']['Idempotency-Key']), 'models request included an idempotency header');
+$assert(
+    $modelsRequest['headers']['X-NLP-Signature'] === HostAgentSigner::sign(
+        $modelsRequest['method'],
+        $modelsPath,
+        'nlp-test-1',
+        $modelsRequest['headers']['X-NLP-Timestamp'],
+        $modelsRequest['headers']['X-NLP-Nonce'],
+        $modelsRequest['headers']['X-NLP-Request-Id'],
+        '',
+        '',
+        $secret,
+    ),
+    'models signature does not match the request',
+);
+$assert($inventory['service_id'] === 'lmstudio', 'models response lost the service ID');
+$assert($inventory['message'] === null, 'models response lost the null message');
+$assert($inventory['models'][0]['id'] === 'google/gemma-4-e4b', 'models response lost the model ID');
+$assert($inventory['models'][0]['state'] === 'not-loaded', 'models response lost the load state');
+
+$modelControlTransport = new class implements AgentTransport {
+    /** @var list<array{method: string, url: string, headers: array<string, string>, body: string}> */
+    public array $requests = [];
+
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        $this->requests[] = compact('method', 'url', 'headers', 'body');
+        $path = parse_url($url, PHP_URL_PATH) ?: '';
+        $operationId = 'op_'.str_repeat('a', 32);
+
+        if ($method === 'GET') {
+            $operation = [
+                'id' => $operationId,
+                'service_id' => 'lmstudio',
+                'action' => 'load',
+                'state' => 'succeeded',
+                'accepted_at' => '2026-11-21T01:00:00Z',
+                'started_at' => '2026-11-21T01:00:00Z',
+                'finished_at' => '2026-11-21T01:00:04Z',
+                'error_code' => null,
+                'message' => null,
+            ];
+            $status = 200;
+        } else {
+            $operation = [
+                'id' => $operationId,
+                'service_id' => 'lmstudio',
+                'action' => basename($path),
+                'state' => 'queued',
+                'accepted_at' => '2026-11-21T01:00:00Z',
+                'started_at' => null,
+                'finished_at' => null,
+                'error_code' => null,
+                'message' => null,
+            ];
+            $status = 202;
+        }
+
+        return new AgentResponse($status, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode(['operation' => $operation], JSON_THROW_ON_ERROR));
+    }
+};
+
+$controlClient = new HostAgentClient($config, $modelControlTransport);
+$loadOperation = $controlClient->startModelControl('lmstudio', 'load', 'local-llm');
+$controlRequest = $modelControlTransport->requests[0];
+$controlPath = parse_url($controlRequest['url'], PHP_URL_PATH);
+
+$assert($controlRequest['method'] === 'POST', 'model load was not a POST');
+$assert($controlPath === '/v1/services/lmstudio/models/load', 'model load target was '.$controlPath);
+$assert($controlRequest['body'] === '{"model":"local-llm"}', 'model load body was '.$controlRequest['body']);
+$assert($controlRequest['headers']['Content-Type'] === 'application/json', 'model load omitted the JSON content type');
+$assert(
+    preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $controlRequest['headers']['Idempotency-Key'] ?? '') === 1,
+    'model load did not send a UUIDv4 idempotency key',
+);
+$assert(
+    $controlRequest['headers']['X-NLP-Signature'] === HostAgentSigner::sign(
+        'POST',
+        '/v1/services/lmstudio/models/load',
+        'nlp-test-1',
+        $controlRequest['headers']['X-NLP-Timestamp'],
+        $controlRequest['headers']['X-NLP-Nonce'],
+        $controlRequest['headers']['X-NLP-Request-Id'],
+        $controlRequest['headers']['Idempotency-Key'],
+        $controlRequest['body'],
+        $secret,
+    ),
+    'model load signature does not cover the JSON body',
+);
+$assert($loadOperation->state === 'queued', 'model load did not return a queued operation');
+$assert($loadOperation->action === 'load', 'model load operation lost its action');
+
+$controlClient->startModelControl('lmstudio', 'unload', 'local-llm');
+$unloadRequest = $modelControlTransport->requests[1];
+$assert(
+    parse_url($unloadRequest['url'], PHP_URL_PATH) === '/v1/services/lmstudio/models/unload',
+    'model unload target was '.parse_url($unloadRequest['url'], PHP_URL_PATH),
+);
+$assert($unloadRequest['body'] === '{"instance_id":"local-llm"}', 'model unload body was '.$unloadRequest['body']);
+$assert(
+    ($unloadRequest['headers']['Idempotency-Key'] ?? '') !== $controlRequest['headers']['Idempotency-Key'],
+    'model unload reused the load idempotency key',
+);
+
+$polled = $controlClient->modelOperation('op_'.str_repeat('a', 32));
+$pollRequest = $modelControlTransport->requests[2];
+$assert($pollRequest['method'] === 'GET', 'model operation poll was not a GET');
+$assert(
+    parse_url($pollRequest['url'], PHP_URL_PATH) === '/v1/operations/op_'.str_repeat('a', 32),
+    'model operation poll target was '.parse_url($pollRequest['url'], PHP_URL_PATH),
+);
+$assert($polled->state === 'succeeded', 'model operation poll lost the state');
+
+try {
+    $controlClient->startModelControl('lmstudio', 'load', "bad\nmodel");
+    $failures[] = 'a model identifier with a control character was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'invalid_model', 'invalid model identifier was not typed');
+    $assert($exception->httpStatus === 422, 'invalid model identifier did not map to 422');
+}
+
+$modelsErrorTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(404, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode([
+            'error' => [
+                'code' => 'service_not_found',
+                'message' => 'missing',
+                'request_id' => $headers['X-NLP-Request-Id'],
+            ],
+        ], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($config, $modelsErrorTransport))->models('lmstudio');
+    $failures[] = 'a missing models service was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'agent_not_found', 'models 404 did not map to agent_not_found');
+    $assert($exception->httpStatus === 502, 'models 404 did not map to 502');
+    $assert($exception->possiblyDispatched === false, 'models 404 was marked ambiguous');
+}
+
+$upstreamErrorTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(502, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode([
+            'error' => [
+                'code' => 'upstream_error',
+                'message' => 'LM Studio could not find that downloaded model or loaded instance.',
+                'request_id' => $headers['X-NLP-Request-Id'],
+            ],
+        ], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($config, $upstreamErrorTransport))->startModelControl('lmstudio', 'load', 'local-llm');
+    $failures[] = 'an upstream model error was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'upstream_error', 'upstream 502 did not map to upstream_error');
+    $assert($exception->httpStatus === 502, 'upstream 502 did not stay 502');
+    $assert($exception->possiblyDispatched === false, 'a definitive upstream 502 was marked ambiguous');
+    $assert($exception->agentCode === 'upstream_error', 'upstream error code was not retained');
+    $assert(
+        $exception->getMessage() === 'LM Studio could not find that downloaded model or loaded instance.',
+        'upstream 502 lost the agent message: '.$exception->getMessage(),
+    );
+}
+
+$timeoutTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(504, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode([
+            'error' => [
+                'code' => 'upstream_timeout',
+                'message' => 'LM Studio did not answer before the load timeout. The model may still be loading.',
+                'request_id' => $headers['X-NLP-Request-Id'],
+            ],
+        ], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($config, $timeoutTransport))->startModelControl('lmstudio', 'load', 'local-llm');
+    $failures[] = 'an upstream model timeout was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'upstream_timeout', 'upstream 504 did not map to upstream_timeout');
+    $assert($exception->httpStatus === 504, 'upstream 504 did not stay 504');
+    $assert($exception->possiblyDispatched === true, 'an upstream 504 was not marked ambiguous');
+    $assert($exception->agentCode === 'upstream_timeout', 'upstream timeout code was not retained');
+    $assert(
+        $exception->getMessage() === 'LM Studio did not answer before the load timeout. The model may still be loading.',
+        'upstream 504 lost the agent message: '.$exception->getMessage(),
+    );
+}
 
 $controlTransport = new class implements AgentTransport {
     /** @var list<array{headers: array<string, string>, body: string, url: string}> */
@@ -232,7 +495,7 @@ $conflictTransport = new class($operationBody) implements AgentTransport {
             'content-type' => ['application/json'],
             'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
         ], json_encode([
-            'error' => ['code' => 'operation_in_progress', 'message' => 'busy', 'request_id' => $headers['X-NLP-Request-Id']],
+            'error' => ['code' => 'control_in_progress', 'message' => 'busy', 'request_id' => $headers['X-NLP-Request-Id']],
         ], JSON_THROW_ON_ERROR));
     }
 };
@@ -241,8 +504,8 @@ try {
     (new HostAgentClient($controlConfig, $conflictTransport))->stop('llm', $idempotency, $requestId);
     $failures[] = 'control conflict was accepted';
 } catch (AgentException $exception) {
-    $assert($exception->errorCode === 'operation_in_progress', 'control conflict was not typed');
-    $assert($exception->agentCode === 'operation_in_progress', 'agent error code was not retained');
+    $assert($exception->errorCode === 'control_in_progress', 'control conflict was not typed');
+    $assert($exception->agentCode === 'control_in_progress', 'agent error code was not retained');
     $assert($exception->httpStatus === 409, 'control conflict did not map to 409');
     $assert($exception->possiblyDispatched === false, 'definitive 409 was marked ambiguous');
 }

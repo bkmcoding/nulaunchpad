@@ -2,14 +2,34 @@
 
 namespace NuLaunchpad\Services\LiteLlm;
 
-final class CurlLiteLlmTransport implements LiteLlmTransport
+final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
 {
     private const TIMEOUT_MS = 4000;
-    private const MAX_RESPONSE_BYTES = 65536;
+    // An unload is quick; a load is bounded by the Panel setting instead.
+    private const UNLOAD_TIMEOUT_MS = 15000;
+    // /model/info includes each deployment's full parameter set and can
+    // exceed 64 KiB with a normal local model list. Keep a bounded cap with
+    // enough room for the 200-entry model-map limit.
+    private const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
     public function getModels(string $baseUrl, string $apiKey): LiteLlmResponse
     {
         return $this->request('GET', $baseUrl, '/v1/models', $apiKey);
+    }
+
+    public function getInventory(string $baseUrl): LiteLlmResponse
+    {
+        return $this->send('GET', $baseUrl, '/api/v0/models', null);
+    }
+
+    public function loadModel(string $baseUrl, string $model, int $timeoutMs): LiteLlmResponse
+    {
+        return $this->send('POST', $baseUrl, '/api/v1/models/load', null, ['model' => $model], $timeoutMs);
+    }
+
+    public function unloadModel(string $baseUrl, string $instanceId): LiteLlmResponse
+    {
+        return $this->send('POST', $baseUrl, '/api/v1/models/unload', null, ['instance_id' => $instanceId], self::UNLOAD_TIMEOUT_MS);
     }
 
     public function request(
@@ -18,6 +38,24 @@ final class CurlLiteLlmTransport implements LiteLlmTransport
         string $path,
         string $apiKey,
         ?array $payload = null,
+    ): LiteLlmResponse {
+        if ($apiKey === '' || preg_match('/[\r\n]/', $apiKey)) {
+            return new LiteLlmResponse(0, '', 0, 'invalid_key');
+        }
+
+        return $this->send($method, $baseUrl, $path, $apiKey, $payload);
+    }
+
+    /**
+     * @param array<string, mixed>|null $payload
+     */
+    private function send(
+        string $method,
+        string $baseUrl,
+        string $path,
+        ?string $apiKey,
+        ?array $payload = null,
+        int $timeoutMs = self::TIMEOUT_MS,
     ): LiteLlmResponse {
         if (! function_exists('curl_init')) {
             return new LiteLlmResponse(0, '', 0, 'curl_unavailable');
@@ -30,10 +68,6 @@ final class CurlLiteLlmTransport implements LiteLlmTransport
         $method = strtoupper($method);
         if (! in_array($method, ['GET', 'POST'], true) || ! str_starts_with($path, '/')) {
             return new LiteLlmResponse(0, '', 0, 'invalid_request');
-        }
-
-        if ($apiKey === '' || preg_match('/[\r\n]/', $apiKey)) {
-            return new LiteLlmResponse(0, '', 0, 'invalid_key');
         }
 
         $parts = parse_url($baseUrl);
@@ -67,15 +101,16 @@ final class CurlLiteLlmTransport implements LiteLlmTransport
             return new LiteLlmResponse(0, '', 0, 'curl_unavailable');
         }
 
-        $headers = [
-            'Accept: application/json',
-            'Authorization: Bearer '.$apiKey,
-        ];
+        $headers = ['Accept: application/json'];
+        if ($apiKey !== null) {
+            $headers[] = 'Authorization: Bearer '.$apiKey;
+        }
+
         $options = [
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_MAXREDIRS => 0,
-            CURLOPT_CONNECTTIMEOUT_MS => min(2000, self::TIMEOUT_MS),
-            CURLOPT_TIMEOUT_MS => self::TIMEOUT_MS,
+            CURLOPT_CONNECTTIMEOUT_MS => min(2000, $timeoutMs),
+            CURLOPT_TIMEOUT_MS => $timeoutMs,
             CURLOPT_PROXY => '',
             CURLOPT_NOPROXY => '*',
             CURLOPT_SSL_VERIFYPEER => true,

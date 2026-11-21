@@ -118,6 +118,10 @@ declare module '@pterodactyl/sdk' {
 
   export function PanelLink(props: PanelLinkProps): React.ReactElement;
 
+  export function usePanelNavigate(): (
+    destination: PanelDestination
+  ) => Promise<void>;
+
   export interface SdkUser {
     uuid: string;
     username: string;

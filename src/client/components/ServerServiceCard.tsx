@@ -68,7 +68,18 @@ export function ServerServiceCard({
     return (
         <Card
             className="nlp:h-full"
-            title={service.label || server.attributes.name}
+            title={(
+                <PanelLink
+                    destination={{
+                        extension: 'nulaunchpad',
+                        screen: 'launchpad-service',
+                        params: { service: String(service.id) },
+                    }}
+                    className="nlp:hover:underline nlp:hover:underline-offset-4"
+                >
+                    {service.label || server.attributes.name}
+                </PanelLink>
+            )}
             icon={ServerIcon}
             actions={<StatusBadge state={state} />}
             bodyClassName="nlp:flex nlp:h-full nlp:flex-col nlp:gap-5"
@@ -139,7 +150,7 @@ export function ServerServiceCard({
                     )}
                     <PanelLink
                         destination={{ to: '/server/$id', params: { id: server.attributes.identifier } }}
-                        className="nlp:text-xs nlp:font-medium nlp:text-accent-foreground nlp:underline nlp:underline-offset-4"
+                        className="nlp:text-xs nlp:font-medium nlp:text-foreground nlp:underline nlp:underline-offset-4"
                     >
                         Open console
                     </PanelLink>

@@ -31,11 +31,11 @@ export default function DashboardLaunchpad() {
 
     const visible = mergeVisibleServices(
         catalog.data?.services ?? [],
-        servers.data?.data ?? []
+        servers.data ?? []
     );
-    const byUuid = serverById(servers.data?.data ?? []);
+    const byUuid = serverById(servers.data ?? []);
     const quickLinks = visible.slice(0, MAX_QUICK_LINKS);
-    const loading = catalog.isLoading || servers.isLoading;
+    const loading = catalog.isPending || servers.isPending;
 
     return (
         <Card
@@ -53,7 +53,7 @@ export default function DashboardLaunchpad() {
                     )}
                     <PanelLink
                         destination={{ extension: 'nulaunchpad', screen: 'launchpad' }}
-                        className="nlp:inline-flex nlp:items-center nlp:gap-1 nlp:text-sm nlp:font-medium nlp:text-accent-foreground"
+                        className="nlp:inline-flex nlp:items-center nlp:gap-1 nlp:text-sm nlp:font-medium nlp:text-foreground"
                     >
                         Open Launchpad
                         <ArrowRight className="nlp:size-4" aria-hidden />
@@ -91,7 +91,7 @@ export default function DashboardLaunchpad() {
                     </span>
                     <PanelLink
                         destination={{ extension: 'nulaunchpad', screen: 'launchpad' }}
-                        className="nlp:text-sm nlp:font-medium nlp:text-accent-foreground"
+                        className="nlp:text-sm nlp:font-medium nlp:text-foreground"
                     >
                         View Launchpad
                     </PanelLink>
@@ -151,7 +151,11 @@ function QuickLink({
     if (agent) {
         return (
             <PanelLink
-                destination={{ extension: 'nulaunchpad', screen: 'launchpad' }}
+                destination={{
+                    extension: 'nulaunchpad',
+                    screen: 'launchpad-service',
+                    params: { service: String(service.id) },
+                }}
                 className={commonClassName}
             >
                 {content}

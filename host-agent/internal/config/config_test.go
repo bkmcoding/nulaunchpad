@@ -1,6 +1,7 @@
 package config
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -107,5 +108,130 @@ func TestConfigAcceptsPrivateAndTailscaleListenAddresses(t *testing.T) {
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("expected listen address %q to be accepted: %v", address, err)
 		}
+	}
+}
+
+func TestConfigAcceptsHTTPModelsInventory(t *testing.T) {
+	cfg := validConfig()
+	cfg.Services[0].Actions = []string{"health", "models"}
+	cfg.Services[0].Models = &ModelsConfig{URL: "http://127.0.0.1:1234/api/v0/models"}
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected a models inventory config: %v", err)
+	}
+
+	found := false
+	for _, capability := range cfg.Capabilities() {
+		if capability == "inventory.http" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("capabilities = %v", cfg.Capabilities())
+	}
+}
+
+func TestExampleConfigValidates(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "config.example.toml"))
+	if err != nil {
+		t.Fatalf("config.example.toml: %v", err)
+	}
+
+	foundInventory := false
+	for _, capability := range cfg.Capabilities() {
+		if capability == "inventory.http" {
+			foundInventory = true
+		}
+	}
+	if !foundInventory {
+		t.Fatalf("capabilities = %v", cfg.Capabilities())
+	}
+}
+
+func TestConfigAcceptsModelsOnlyHTTPInventory(t *testing.T) {
+	cfg := validConfig()
+	cfg.Services = []Service{{
+		ID:      "lmstudio-inventory",
+		Name:    "LM Studio inventory",
+		Kind:    "http",
+		Actions: []string{"models"},
+		Models:  &ModelsConfig{URL: "http://127.0.0.1:1234/api/v0/models"},
+	}}
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected a models-only inventory config: %v", err)
+	}
+
+	foundInventory := false
+	foundHealth := false
+	for _, capability := range cfg.Capabilities() {
+		switch capability {
+		case "inventory.http":
+			foundInventory = true
+		case "health.http":
+			foundHealth = true
+		}
+	}
+	if !foundInventory || foundHealth {
+		t.Fatalf("capabilities = %v", cfg.Capabilities())
+	}
+}
+
+func TestConfigRequiresHealthBlockForTheHealthAction(t *testing.T) {
+	cfg := validConfig()
+	cfg.Services[0].Health = nil
+
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "health block") {
+		t.Fatalf("expected a health block requirement, got %v", err)
+	}
+}
+
+func TestConfigValidatesModelsWithoutAHealthBlock(t *testing.T) {
+	cfg := validConfig()
+	cfg.Services = []Service{{
+		ID:      "lmstudio-inventory",
+		Name:    "LM Studio inventory",
+		Kind:    "http",
+		Actions: []string{"models"},
+		Models:  &ModelsConfig{URL: "http://127.0.0.1:1234/v1/chat/completions"},
+	}}
+
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "models.url") {
+		t.Fatalf("expected a models.url rejection, got %v", err)
+	}
+}
+
+func TestConfigRejectsUnsafeModelsInventory(t *testing.T) {
+	cases := map[string]func(*Service){
+		"launchd target": func(service *Service) {
+			service.Kind = "launchd"
+			service.Label = "com.example.llm"
+			service.Plist = "/Users/test/Library/LaunchAgents/com.example.llm.plist"
+		},
+		"arbitrary path": func(service *Service) {
+			service.Models.URL = "http://127.0.0.1:1234/v1/chat/completions"
+		},
+		"credentials": func(service *Service) {
+			service.Models.URL = "http://user:pass@127.0.0.1:1234/api/v0/models"
+		},
+		"query": func(service *Service) {
+			service.Models.URL = "http://127.0.0.1:1234/api/v0/models?size=1"
+		},
+		"missing models block": func(service *Service) {
+			service.Models = nil
+		},
+	}
+
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.Services[0].Actions = []string{"health", "models"}
+			cfg.Services[0].Models = &ModelsConfig{URL: "http://127.0.0.1:1234/api/v0/models"}
+			mutate(&cfg.Services[0])
+
+			if err := cfg.Validate(); err == nil {
+				t.Fatal("expected the config to be rejected")
+			}
+		})
 	}
 }

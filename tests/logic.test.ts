@@ -12,6 +12,7 @@ import {
     emptyServiceInput,
     fallbackPermissions,
     formatBytes,
+    formatRelativeAge,
     formatUptime,
     groupServices,
     healthLabel,
@@ -19,6 +20,7 @@ import {
     healthTone,
     isApplicationBaseUrl,
     litellmEndpoints,
+    lmStudioRoutingCoverage,
     mergeVisibleServices,
     normalizeApiBaseUrl,
     permissionsFor,
@@ -28,7 +30,7 @@ import {
     usesCloudflareAccessBasicAuth,
     validateServiceInput,
 } from '../src/client/logic';
-import type { HealthResult, LaunchpadService } from '../src/client/types';
+import type { HealthResult, LaunchpadService, LmStudioModel } from '../src/client/types';
 import { makeServer } from './helpers';
 
 const link = (id: number, overrides: Partial<LaunchpadService> = {}): LaunchpadService => ({
@@ -55,6 +57,84 @@ const curatedServer = (id: number, uuid: string, overrides: Partial<LaunchpadSer
     ...overrides,
 });
 
+const inventoryModel = (id: string, state = 'not-loaded', type = 'llm'): LmStudioModel => ({
+    id,
+    type,
+    state,
+    quantization: null,
+});
+
+describe('LM Studio routing coverage', () => {
+    it('matches provider-prefixed upstreams and reports all three states', () => {
+        const coverage = lmStudioRoutingCoverage(
+            [
+                inventoryModel('qwen/qwen3.8-27b', 'loaded'),
+                inventoryModel('google/gemma-4-e4b'),
+                inventoryModel('text-embedding-nomic-embed-text-v1.5', 'loaded', 'embeddings'),
+            ],
+            [
+                { alias: 'local-llm', upstream: 'openai/qwen/qwen3.8-27b' },
+                { alias: 'local-llm-backup', upstream: 'openai/qwen/qwen3.8-27b' },
+                { alias: 'local-tts', upstream: 'openai/tts-1' },
+                { alias: 'wildcard', upstream: null },
+            ],
+        );
+
+        expect(coverage.routed).toEqual([{
+            model: inventoryModel('qwen/qwen3.8-27b', 'loaded'),
+            aliases: ['local-llm', 'local-llm-backup'],
+        }]);
+        expect(coverage.unrouted.map((model) => model.id)).toEqual(['google/gemma-4-e4b']);
+        expect(coverage.unroutedEmbeddings.map((model) => model.id)).toEqual([
+            'text-embedding-nomic-embed-text-v1.5',
+        ]);
+        expect(coverage.missing).toEqual([
+            { upstream: 'openai/tts-1', aliases: ['local-tts'] },
+        ]);
+        expect(coverage.unmappedRoutes).toBe(1);
+    });
+
+    it('matches direct upstreams and keeps duplicate aliases unique', () => {
+        const coverage = lmStudioRoutingCoverage(
+            [inventoryModel('google/gemma-4-e4b')],
+            [
+                { alias: 'gemma', upstream: 'google/gemma-4-e4b' },
+                { alias: 'gemma', upstream: 'lm_studio/google/gemma-4-e4b' },
+            ],
+        );
+
+        expect(coverage.routed[0]?.aliases).toEqual(['gemma']);
+        expect(coverage.missing).toEqual([]);
+        expect(coverage.unmappedRoutes).toBe(0);
+    });
+
+    it('does not match routes for other local runtimes', () => {
+        const coverage = lmStudioRoutingCoverage(
+            [inventoryModel('nomic-embed')],
+            [{ alias: 'ollama-copy', upstream: 'ollama/nomic-embed' }],
+        );
+
+        expect(coverage.routed).toEqual([]);
+        expect(coverage.missing).toEqual([
+            { upstream: 'ollama/nomic-embed', aliases: ['ollama-copy'] },
+        ]);
+    });
+
+    it('keeps routed embeddings visible without flagging unrouted embeddings as gaps', () => {
+        const coverage = lmStudioRoutingCoverage(
+            [
+                inventoryModel('nomic-embed', 'loaded', 'embeddings'),
+                inventoryModel('text-embedding-other', 'loaded', 'embeddings'),
+            ],
+            [{ alias: 'nomic-embed', upstream: 'openai/nomic-embed' }],
+        );
+
+        expect(coverage.routed.map((entry) => entry.model.id)).toEqual(['nomic-embed']);
+        expect(coverage.unrouted).toEqual([]);
+        expect(coverage.unroutedEmbeddings.map((model) => model.id)).toEqual(['text-embedding-other']);
+    });
+});
+
 describe('health and server state', () => {
     it('classifies resource states and server lifecycle flags', () => {
         expect(serverState(makeServer(), {
@@ -69,6 +149,21 @@ describe('health and server state', () => {
         expect(serverState(makeServer({ is_transferring: true }))).toBe('transferring');
         expect(serverState(makeServer({ status: 'restoring_backup' }))).toBe('restoring');
         expect(serverState(makeServer())).toBe('unknown');
+    });
+
+    it('drops health results for services that are not monitored', () => {
+        const health: Record<string, HealthResult> = {
+            '6': { state: 'unknown', http_status: null, latency_ms: null, checked_at: 'now', message: 'Not monitored' },
+            '8': { state: 'up', http_status: 200, latency_ms: 4, checked_at: 'now', message: null },
+        };
+
+        const completed = completeHealthResults(health, [8], {
+            loading: false,
+            error: false,
+            checkedAt: 'now',
+        });
+
+        expect(Object.keys(completed)).toEqual(['8']);
     });
 
     it('summarizes health results without losing unknown states', () => {
@@ -274,6 +369,17 @@ describe('formatting and admin payloads', () => {
         expect(formatUptime(26 * 60 * 60 * 1000)).toBe('1d 2h');
     });
 
+    it('formats relative ages for health freshness', () => {
+        const now = Date.parse('2026-11-15T12:00:00Z');
+
+        expect(formatRelativeAge('2026-11-15T11:59:55Z', now)).toBe('just now');
+        expect(formatRelativeAge('2026-11-15T11:59:30Z', now)).toBe('30s ago');
+        expect(formatRelativeAge('2026-11-15T11:57:00Z', now)).toBe('3m ago');
+        expect(formatRelativeAge('2026-11-15T09:00:00Z', now)).toBe('3h ago');
+        expect(formatRelativeAge('2026-11-13T12:00:00Z', now)).toBe('2d ago');
+        expect(formatRelativeAge('not-a-date', now)).toBe('at an unknown time');
+    });
+
     it('validates required fields and strips link-only fields from a server payload', () => {
         const invalid = { ...emptyServiceInput(), label: '', url: 'ftp://nope' };
         expect(validateServiceInput(invalid)).toEqual(
@@ -335,24 +441,6 @@ describe('formatting and admin payloads', () => {
         expect(healthLabel('error')).toBe('Error');
         expect(healthTone('unavailable')).toBe('neutral');
         expect(healthTone('error')).toBe('danger');
-
-        const failed = completeHealthResults({}, [1], {
-            loading: false,
-            error: true,
-            checkedAt: 'now',
-            errorState: 'error',
-            errorMessage: 'Health check unavailable: probe failed.',
-        });
-        const missing = completeHealthResults({}, [1], {
-            loading: false,
-            error: false,
-            checkedAt: 'now',
-            missingState: 'unavailable',
-            missingMessage: 'Health check unavailable: no result.',
-        });
-
-        expect(failed['1']).toMatchObject({ state: 'error', message: 'Health check unavailable: probe failed.' });
-        expect(missing['1']).toMatchObject({ state: 'unavailable', message: 'Health check unavailable: no result.' });
     });
 
     it('converts empty optional fields to null and keeps a valid expected status', () => {

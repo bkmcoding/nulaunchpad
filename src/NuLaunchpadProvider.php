@@ -90,6 +90,26 @@ class NuLaunchpadProvider extends ExtensionProvider
                 ->field('password'),
 
             ExtensionSettingDefinition::make(
+                'lmstudio_base_url',
+                'lmstudio_base_url',
+                'http://host.docker.internal:1234',
+                ['nullable', 'string', 'url', 'regex:/^https?:\/\/[^\/?#]+$/i']
+            )
+                ->label('LM Studio server URL')
+                ->help('Server-side LM Studio origin for the direct read-only inventory. Only used when no agent service ID is set. Do not include a path, credentials, query, or fragment. Defaults to the local Docker host gateway.')
+                ->field('text'),
+
+            ExtensionSettingDefinition::make(
+                'agent_lmstudio_service_id',
+                'agent_lmstudio_service_id',
+                '',
+                ['nullable', 'string', 'regex:/^[a-z0-9][a-z0-9-]{0,63}$/']
+            )
+                ->label('LM Studio agent service ID')
+                ->help('Host agent service ID with the models action. When set, Details reads the inventory and loads or unloads models through the signed agent, so LM Studio can stay bound to 127.0.0.1. Leave empty to read lmstudio_base_url directly.')
+                ->field('text'),
+
+            ExtensionSettingDefinition::make(
                 'cloudflare_api_token',
                 'cloudflare_api_token',
                 '',
@@ -217,6 +237,16 @@ class NuLaunchpadProvider extends ExtensionProvider
             )
                 ->label('Host agent response limit (bytes)')
                 ->help('Maximum accepted JSON response from the host agent.')
+                ->field('number'),
+
+            ExtensionSettingDefinition::make(
+                'agent_model_load_timeout_ms',
+                'agent_model_load_timeout_ms',
+                180000,
+                ['required', 'integer', 'min:10000', 'max:600000']
+            )
+                ->label('Model load timeout (ms)')
+                ->help('Maximum time the browser waits for a model load, through the host agent or directly. Keep it below the Panel web server\'s limits (nginx fastcgi_read_timeout, PHP-FPM request_terminate_timeout, and any proxy read timeout), or the request is cut and the UI reports a failure while LM Studio keeps loading; refresh the Models tab to see the real state.')
                 ->field('number'),
         ]));
     }

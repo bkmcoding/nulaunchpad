@@ -39,6 +39,20 @@ const curatedServer: LaunchpadService = {
     allow_private: false,
 };
 
+const agent: LaunchpadService = {
+    id: 3,
+    label: 'LiteLLM',
+    kind: 'agent',
+    url: null,
+    server_uuid: null,
+    icon: 'bot',
+    group_label: 'AI',
+    sort_order: 3,
+    health_enabled: true,
+    allow_private: false,
+    agent_service_id: 'litellm',
+};
+
 function renderDashboard() {
     const client = new QueryClient({
         defaultOptions: {
@@ -55,11 +69,11 @@ function renderDashboard() {
 
 beforeEach(() => {
     vi.mocked(getCatalog).mockResolvedValue({
-        services: [link, curatedServer],
+        services: [link, curatedServer, agent],
         permissions: {},
         config: { refresh_seconds: 30 },
     });
-    vi.mocked(getServers).mockResolvedValue({ data: [server] });
+    vi.mocked(getServers).mockResolvedValue([server]);
 });
 
 describe('DashboardLaunchpad', () => {
@@ -74,6 +88,10 @@ describe('DashboardLaunchpad', () => {
         );
         expect(screen.getByRole('link', { name: /Open Launchpad/ })).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Manage' })).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /LiteLLM/ }))
+            .toHaveAttribute('data-screen', 'launchpad-service');
+        expect(screen.getByRole('link', { name: /LiteLLM/ }))
+            .toHaveAttribute('data-params', JSON.stringify({ service: '3' }));
     });
 
     it('keeps the shortcut visible when the catalog is empty', async () => {
@@ -82,7 +100,7 @@ describe('DashboardLaunchpad', () => {
             permissions: {},
             config: { refresh_seconds: 30 },
         });
-        vi.mocked(getServers).mockResolvedValue({ data: [] });
+        vi.mocked(getServers).mockResolvedValue([]);
 
         renderDashboard();
 

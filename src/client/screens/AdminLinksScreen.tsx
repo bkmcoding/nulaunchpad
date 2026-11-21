@@ -4,198 +4,99 @@ import {
     Alert,
     Badge,
     Button,
-    Card,
     Dialog,
+    NamedIcon,
+    PanelLink,
     PageContentBlock,
     PageHeading,
     Spinner,
-    useCurrentUser,
     httpErrorToHuman,
     toast,
 } from '@pterodactyl/sdk';
-import { Bot, Info, Link2, Pencil, Server as ServerIcon, Trash2 } from 'lucide-react';
+import { Bot, Link2, Pencil, Plus, Server as ServerIcon, Trash2 } from 'lucide-react';
 import {
-    createAdminService,
     deleteAdminService,
-    getAdminLiteLlmDetails,
     getAdminServices,
-    getAgentDiscovery,
     getAgentRuntime,
     getServers,
-    refreshAdminServiceHealth,
-    updateAdminService,
+    refreshHealth,
 } from '../api';
-import { ServiceDetailDialog } from '../components/ServiceDetailDialog';
 import { ExtensionSettingsLink } from '../components/ExtensionSettingsLink';
 import { HealthBadge } from '../components/HealthBadge';
-import { ServiceForm } from '../components/ServiceForm';
+import { ServiceKeyConflicts } from '../components/ServiceKeyConflicts';
 import {
-    activeAccessKeysMessage,
     agentOperationBadgeLabel,
     agentOperationTone,
     agentStateLabel,
     agentStateTone,
     completeHealthResults,
-    emptyServiceInput,
+    formatRelativeAge,
     safeDisplayUrl,
-    serviceInput,
-    toAdminPayload,
-    validateServiceInput,
 } from '../logic';
-import type { AdminService, ServiceInput } from '../types';
+import type { AdminService, AgentRuntimeService, HealthResult } from '../types';
+
+const addDestination = {
+    extension: 'nulaunchpad',
+    screen: 'admin-service-editor',
+    params: { service: 'new' },
+};
 
 export default function AdminLinksScreen() {
     const queryClient = useQueryClient();
-    const user = useCurrentUser();
-    const [editingId, setEditingId] = useState<number | null>(null);
-    const [input, setInput] = useState<ServiceInput>(emptyServiceInput);
-    const [errors, setErrors] = useState<string[]>([]);
-    const [errorTitle, setErrorTitle] = useState('Check these fields');
     const [deleteTarget, setDeleteTarget] = useState<AdminService | null>(null);
-    const [detailId, setDetailId] = useState<number | null>(null);
 
     const catalog = useQuery({
         queryKey: ['nulaunchpad', 'admin-services'],
         queryFn: getAdminServices,
         staleTime: 15_000,
     });
-
+    const linkHealthIds = (catalog.data?.services ?? [])
+        .filter((service) => service.kind === 'link'
+            && service.is_visible
+            && service.health_enabled)
+        .map((service) => service.id)
+        .sort((left, right) => left - right);
+    const linkHealth = useQuery({
+        queryKey: ['nulaunchpad', 'health', linkHealthIds.join(',')],
+        queryFn: refreshHealth,
+        enabled: linkHealthIds.length > 0,
+        staleTime: 10_000,
+        refetchInterval: 30_000,
+        refetchOnWindowFocus: true,
+    });
+    const linkHealthById = completeHealthResults(
+        linkHealth.isError ? {} : linkHealth.data?.health ?? {},
+        linkHealthIds,
+        {
+            loading: linkHealth.isPending,
+            error: linkHealth.isError,
+            checkedAt: linkHealth.data?.checked_at ?? new Date().toISOString(),
+            errorMessage: `Could not check: ${httpErrorToHuman(linkHealth.error)}`,
+            missingMessage: 'Could not check: no health result was returned for this link.',
+        }
+    );
     const servers = useQuery({
         queryKey: ['nulaunchpad', 'admin-servers'],
         queryFn: () => getServers(true),
         staleTime: 30_000,
     });
-
-    const detailService = detailId === null
-        ? null
-        : catalog.data?.services.find((service) => service.id === detailId) ?? null;
-    const editingService = editingId === null
-        ? null
-        : catalog.data?.services.find((service) => service.id === editingId) ?? null;
-    const detailServer = detailService?.server_uuid
-        ? servers.data?.data.find((server) => server.attributes.uuid === detailService.server_uuid)
-        : undefined;
-    const detailNeedsHealth = detailService !== null
-        && (detailService.kind === 'agent'
-            || (detailService.kind === 'link' && detailService.health_enabled));
-
-    const agentDiscovery = useQuery({
-        queryKey: ['nulaunchpad', 'agent-discovery'],
-        queryFn: getAgentDiscovery,
-        enabled: input.kind === 'agent',
-        retry: false,
-        staleTime: 10_000,
-    });
-
+    const hasAgents = Boolean(catalog.data?.services.some((service) => service.kind === 'agent'));
     const agentRuntime = useQuery({
         queryKey: ['nulaunchpad', 'agent-runtime'],
         queryFn: getAgentRuntime,
-        enabled: Boolean(catalog.data?.services.some((service) => service.kind === 'agent')),
+        enabled: hasAgents,
         retry: false,
         staleTime: 10_000,
         refetchInterval: 15_000,
         refetchOnWindowFocus: true,
     });
-
     const runtimeById = new Map(
         (agentRuntime.data?.services ?? []).map((runtime) => [runtime.id, runtime])
     );
-
-    const health = useQuery({
-        queryKey: ['nulaunchpad', 'health', 'admin', detailService?.id ?? 'none'],
-        queryFn: () => refreshAdminServiceHealth(detailService?.id ?? 0),
-        enabled: detailNeedsHealth,
-        staleTime: 10_000,
-        refetchOnWindowFocus: true,
-        retry: false,
-    });
-
-    const detailIsLiteLlm = detailService?.kind === 'agent'
-        && detailService.agent_service_id === 'litellm';
-    const liteLlm = useQuery({
-        queryKey: ['nulaunchpad', 'admin-litellm', detailService?.id ?? 'none'],
-        queryFn: () => getAdminLiteLlmDetails(detailService?.id ?? 0),
-        enabled: Boolean(user.rootAdmin) && detailIsLiteLlm,
-        retry: false,
-    });
-
-    const detailRuntime = detailService?.kind === 'agent'
-        ? runtimeById.get(detailService.id)
-        : undefined;
-    const detailHealth = (() => {
-        if (!detailService) {
-            return undefined;
-        }
-
-        if (detailNeedsHealth) {
-            const result = completeHealthResults(
-                health.isError ? {} : health.data?.health ?? {},
-                [detailService.id],
-                {
-                    loading: health.isLoading,
-                    error: health.isError,
-                    checkedAt: health.data?.checked_at ?? new Date().toISOString(),
-                    errorMessage: `Health check unavailable: ${httpErrorToHuman(health.error)}`,
-                    missingMessage: 'Health check unavailable: no result was returned for this service.',
-                    errorState: 'error',
-                    missingState: 'unavailable',
-                }
-            )[String(detailService.id)];
-
-            if (result) {
-                return result;
-            }
-        }
-
-        return detailRuntime?.last_health ?? undefined;
-    })();
-    const detailRuntimeService: AdminService | null = detailService
-        ? {
-            ...detailService,
-            health_enabled: detailService.kind === 'agent'
-                ? detailRuntime?.health_enabled ?? true
-                : detailService.health_enabled,
-            agent_state: detailService.kind === 'agent' ? detailRuntime?.agent_state ?? 'unknown' : null,
-            agent_actions: detailService.kind === 'agent' ? detailRuntime?.agent_actions ?? [] : [],
-            can_control: detailService.kind === 'agent' ? detailRuntime?.can_control ?? false : false,
-            control_unavailable_reason: detailService.kind === 'agent'
-                ? detailRuntime?.control_unavailable_reason
-                    ?? (agentRuntime.isLoading ? null : 'agent_unavailable')
-                : null,
-            agent_operation: detailRuntime?.agent_operation ?? null,
-        }
-        : null;
-
-    const save = useMutation({
-        mutationFn: async () => {
-            const payload = toAdminPayload(input);
-
-            if (editingId === null) {
-                await createAdminService(payload);
-            } else {
-                await updateAdminService(editingId, payload);
-            }
-        },
-        onSuccess: () => {
-            toast.success(editingId === null ? 'Service added.' : 'Service updated.');
-            setInput(emptyServiceInput());
-            setEditingId(null);
-            setErrors([]);
-            setErrorTitle('Check these fields');
-            void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'admin-services'] });
-            void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'catalog'] });
-            void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'health'] });
-            void queryClient.invalidateQueries({ queryKey: ['nulaunchpad', 'agent-runtime'] });
-        },
-        onError: (error) => {
-            const conflict = activeAccessKeysMessage(error);
-            const message = conflict ?? httpErrorToHuman(error);
-
-            setErrorTitle(conflict ? 'Revoke access keys first' : 'Unable to save service');
-            setErrors([message]);
-            toast.error(message);
-        },
-    });
+    const host = agentRuntime.data?.host;
+    const serverById = new Map(
+        (servers.data ?? []).map((server) => [server.attributes.uuid, server])
+    );
 
     const remove = useMutation({
         mutationFn: (id: number) => deleteAdminService(id),
@@ -210,40 +111,29 @@ export default function AdminLinksScreen() {
         onError: (error) => toast.error(httpErrorToHuman(error)),
     });
 
-    const submit = () => {
-        const nextErrors = validateServiceInput(input);
-
-        if (nextErrors.length > 0) {
-            setErrorTitle('Check these fields');
-            setErrors(nextErrors);
-            return;
-        }
-
-        setErrors([]);
-        setErrorTitle('Check these fields');
-        save.mutate();
-    };
-
-    const edit = (service: AdminService) => {
-        setEditingId(service.id);
-        setInput(serviceInput(service));
-        setErrors([]);
-        setErrorTitle('Check these fields');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    };
-
-    const cancel = () => {
-        setEditingId(null);
-        setInput(emptyServiceInput());
-        setErrors([]);
-        setErrorTitle('Check these fields');
-    };
-
     return (
-        <PageContentBlock title="Launchpad links">
+        <PageContentBlock title="Launchpad services">
             <PageHeading
-                title="Launchpad links"
-                description="Curate links, Pterodactyl servers, and host agent services. Agent health and, for root administrators with control enabled, allowlisted LaunchAgent start/stop are handled through the private macOS agent."
+                title="Launchpad services"
+                description="Curate links, Pterodactyl servers, and host agent services. Open a service to inspect health, gateway state, models, access keys, and connection details."
+                actions={(
+                    <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
+                        <PanelLink
+                            destination={{ extension: 'nulaunchpad', screen: 'launchpad' }}
+                            className="nlp:inline-flex nlp:items-center nlp:rounded-md nlp:border nlp:border-border nlp:px-3 nlp:py-2 nlp:text-sm nlp:font-medium nlp:hover:bg-accent/10"
+                        >
+                            Open Launchpad
+                        </PanelLink>
+                        <PanelLink
+                            destination={addDestination}
+                            className="nlp:inline-flex nlp:items-center nlp:gap-2 nlp:rounded-md nlp:bg-primary nlp:px-3 nlp:py-2 nlp:text-sm nlp:font-medium nlp:text-primary-foreground nlp:hover:bg-primary/90"
+                        >
+                            <Plus className="nlp:size-4" aria-hidden />
+                            Add service
+                        </PanelLink>
+                        <ExtensionSettingsLink className="nlp:text-xs" />
+                    </div>
+                )}
             />
 
             {catalog.error && (
@@ -251,19 +141,16 @@ export default function AdminLinksScreen() {
                     {httpErrorToHuman(catalog.error)}
                 </Alert>
             )}
-
             {servers.error && (
                 <Alert type="warning" title="The server list could not be loaded.">
-                    {httpErrorToHuman(servers.error)} Existing Pterodactyl entries can still be edited.
+                    {httpErrorToHuman(servers.error)} Pterodactyl entries still show their saved UUID.
                 </Alert>
             )}
-
-            {agentRuntime.isError && (
+            {agentRuntime.isError && hasAgents && (
                 <Alert type="warning" title="Host agent runtime could not be loaded.">
                     {httpErrorToHuman(agentRuntime.error)} The catalog remains available and can still be edited.
                 </Alert>
             )}
-
             {agentRuntime.data && !agentRuntime.data.host.available && (
                 agentRuntime.data.host.enabled ? (
                     <Alert type="warning" title="Host agent unavailable">
@@ -279,143 +166,188 @@ export default function AdminLinksScreen() {
                 )
             )}
 
-            <div className="nlp:grid nlp:gap-6 nlp:xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
-                <ServiceForm
-                    value={input}
-                    servers={servers.data?.data ?? []}
-                    agentServices={agentDiscovery.data?.services ?? []}
-                    agentDiscoveryError={agentDiscovery.isError
-                        ? (
-                            <>
-                                Host agent discovery is unavailable. Saved mappings are preserved. Enable
-                                {' '}the host agent in <ExtensionSettingsLink />, then retry.
-                            </>
-                        )
-                        : undefined}
-                    agentDiscoveryLoading={agentDiscovery.isLoading}
-                    onRetryAgentDiscovery={() => void agentDiscovery.refetch()}
-                    apiKeyMasked={editingService?.api_key_masked}
-                    errors={errors}
-                    errorTitle={errorTitle}
-                    pending={save.isPending}
-                    editing={editingId !== null}
-                    onChange={setInput}
-                    onSubmit={submit}
-                    onCancel={cancel}
-                />
-
-                <Card title="Configured services">
-                    {catalog.isLoading ? (
+            <section className="nlp:mt-6 nlp:min-w-0 nlp:overflow-hidden nlp:rounded-xl nlp:border nlp:border-border nlp:bg-card">
+                {catalog.isPending ? (
+                    <div className="nlp:p-8">
                         <Spinner centered />
-                    ) : catalog.data?.services.length ? (
-                        <div className="nlp:grid nlp:gap-3">
-                            {catalog.data.services.map((service) => (
-                                <div
+                    </div>
+                ) : catalog.data?.services.length ? (
+                    <div className="nlp:divide-y nlp:divide-border">
+                        {catalog.data.services.map((service) => {
+                            const runtime = runtimeById.get(service.id);
+                            const operation = runtime?.agent_operation;
+                            const operationLabel = agentOperationBadgeLabel(operation, runtime?.agent_state);
+                            const server = service.server_uuid
+                                ? serverById.get(service.server_uuid)
+                                : undefined;
+                            const linkResult = linkHealth.isError
+                                ? undefined
+                                : linkHealth.data?.health?.[String(service.id)];
+                            const rowHealth = service.kind === 'agent'
+                                ? listAgentHealth(runtime, {
+                                    pending: agentRuntime.isPending,
+                                    error: agentRuntime.isError
+                                        ? httpErrorToHuman(agentRuntime.error)
+                                        : null,
+                                    hostUnavailable: host?.available === false,
+                                    hostMessage: host?.message ?? null,
+                                    checkedAt: host?.checked_at ?? new Date().toISOString(),
+                                })
+                                : service.kind === 'link'
+                                    ? listLinkHealth(
+                                        service,
+                                        linkHealthById[String(service.id)],
+                                        Boolean(linkResult)
+                                    )
+                                    : null;
+
+                            return (
+                                <article
                                     key={service.id}
-                                    className="nlp:flex nlp:items-start nlp:justify-between nlp:gap-3 nlp:rounded-lg nlp:border nlp:border-border nlp:p-3"
+                                    className="nlp:p-4 nlp:sm:flex nlp:sm:items-start nlp:sm:justify-between nlp:sm:gap-4"
                                 >
                                     <div className="nlp:flex nlp:min-w-0 nlp:items-start nlp:gap-3">
-                                        <span className="nlp:mt-0.5 nlp:text-muted-foreground">
-                                            {service.kind === 'link' ? (
-                                                <Link2 className="nlp:size-4" aria-hidden />
-                                            ) : service.kind === 'agent' ? (
-                                                <Bot className="nlp:size-4" aria-hidden />
-                                            ) : (
-                                                <ServerIcon className="nlp:size-4" aria-hidden />
-                                            )}
+                                        <span className="nlp:mt-0.5 nlp:flex nlp:size-9 nlp:shrink-0 nlp:items-center nlp:justify-center nlp:rounded-lg nlp:bg-muted nlp:text-muted-foreground">
+                                            <NamedIcon
+                                                name={service.icon
+                                                    || (service.kind === 'link'
+                                                        ? 'link-2'
+                                                        : service.kind === 'agent' ? 'bot' : 'server')}
+                                                fallback={service.kind === 'agent' ? Bot : service.kind === 'link' ? Link2 : ServerIcon}
+                                                className="nlp:size-4"
+                                                aria-hidden
+                                            />
                                         </span>
                                         <div className="nlp:min-w-0">
-                                            <div className="nlp:truncate nlp:text-sm nlp:font-medium">
-                                                {service.label}
+                                            <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
+                                                <PanelLink
+                                                    destination={{
+                                                        extension: 'nulaunchpad',
+                                                        screen: 'admin-service',
+                                                        params: { service: String(service.id) },
+                                                    }}
+                                                    className="nlp:truncate nlp:text-sm nlp:font-semibold nlp:text-foreground nlp:underline nlp:underline-offset-4"
+                                                >
+                                                    {service.label}
+                                                </PanelLink>
                                                 {!service.is_visible && (
-                                                    <span className="nlp:ml-2 nlp:text-xs nlp:font-normal nlp:text-muted-foreground">
-                                                        hidden
-                                                    </span>
+                                                    <Badge tone="neutral" variant="soft">Hidden</Badge>
                                                 )}
+                                                <span className="nlp:text-xs nlp:text-muted-foreground">
+                                                    {service.kind === 'link'
+                                                        ? 'External link'
+                                                        : service.kind === 'agent'
+                                                            ? 'Host agent'
+                                                            : 'Pterodactyl server'}
+                                                </span>
                                             </div>
-                                            <div className="nlp:mt-0.5 nlp:truncate nlp:text-xs nlp:text-muted-foreground">
+                                            <div className="nlp:mt-1 nlp:truncate nlp:text-xs nlp:text-muted-foreground">
                                                 {service.kind === 'link'
                                                     ? safeDisplayUrl(service.url) || 'Configured link'
                                                     : service.kind === 'agent'
-                                                        ? `Host agent · ${service.agent_service_id || 'not mapped'}`
-                                                        : servers.data?.data.find(
-                                                            (server) => server.attributes.uuid === service.server_uuid
-                                                        )?.attributes.name || service.server_uuid}
+                                                        ? service.agent_service_id || 'Not mapped'
+                                                        : server?.attributes.name || service.server_uuid}
                                             </div>
-                                            <div className="nlp:mt-1 nlp:text-xs nlp:text-muted-foreground">
+                                            <div className="nlp:mt-1 nlp:truncate nlp:text-xs nlp:text-muted-foreground">
                                                 {service.group_label || 'Services'} · sort {service.sort_order}
-                                                {service.health_url ? ' · health monitored' : ''}
-                                                {service.kind === 'agent' ? ' · host agent' : ''}
                                                 {service.api_base_url
                                                     ? ` · API ${safeDisplayUrl(service.api_base_url) || 'configured'}`
                                                     : ''}
                                             </div>
-                                    {service.kind === 'agent' && (() => {
-                                        const runtime = runtimeById.get(service.id);
-                                        const operation = runtime?.agent_operation;
-                                        const operationLabel = agentOperationBadgeLabel(
-                                            operation,
-                                            runtime?.agent_state
-                                        );
-
-                                        return (
                                             <div className="nlp:mt-2 nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
-                                                <Badge tone={agentStateTone(runtime?.agent_state)} variant="soft">
-                                                    {agentStateLabel(runtime?.agent_state)}
-                                                </Badge>
-                                                <HealthBadge
-                                                    result={runtime?.last_health ?? undefined}
-                                                    enabled={runtime?.health_enabled ?? true}
-                                                />
-                                                {operationLabel && (
-                                                    <Badge tone={agentOperationTone(operation)} variant="soft">
-                                                        {operationLabel}
+                                                {service.kind === 'agent' ? (
+                                                    <>
+                                                        <Badge tone={agentStateTone(runtime?.agent_state)} variant="soft">
+                                                            {agentStateLabel(runtime?.agent_state)}
+                                                        </Badge>
+                                                        <HealthBadge
+                                                            result={rowHealth?.result}
+                                                            enabled={rowHealth?.enabled ?? false}
+                                                        />
+                                                        {operationLabel && (
+                                                            <Badge tone={agentOperationTone(operation)} variant="soft">
+                                                                {operationLabel}
+                                                            </Badge>
+                                                        )}
+                                                    </>
+                                                ) : service.kind === 'link' ? (
+                                                    <HealthBadge
+                                                        result={rowHealth?.result}
+                                                        enabled={rowHealth?.enabled ?? false}
+                                                    />
+                                                ) : (
+                                                    <Badge tone="neutral" variant="soft">
+                                                        {server
+                                                            ? server.attributes.node || 'Server assigned'
+                                                            : servers.isPending
+                                                                ? 'Reading servers…'
+                                                                : servers.isError
+                                                                    ? 'Server list unavailable'
+                                                                    : 'Server unavailable'}
                                                     </Badge>
                                                 )}
                                             </div>
-                                        );
-                                    })()}
+                                            {rowHealth?.result && rowHealth.source && (
+                                                <p className="nlp:mt-1 nlp:text-xs nlp:text-muted-foreground">
+                                                    Last checked {formatRelativeAge(rowHealth.result.checked_at)} ·{' '}
+                                                    {rowHealth.source === 'nuLaunchpad'
+                                                        ? 'NuLaunchpad'
+                                                        : 'Host agent last report'}
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
-                                    <div className="nlp:flex nlp:shrink-0 nlp:flex-wrap nlp:items-center nlp:justify-end nlp:gap-1">
-                                        <Button
-                                            isSecondary
-                                            size="xsmall"
-                                            onClick={() => setDetailId(service.id)}
-                                            aria-label={service.kind === 'agent'
-                                                ? `Manage ${service.label}`
-                                                : `View details for ${service.label}`}
+                                    <div className="nlp:mt-3 nlp:flex nlp:shrink-0 nlp:flex-wrap nlp:items-center nlp:gap-1 nlp:sm:mt-0">
+                                        <PanelLink
+                                            destination={{
+                                                extension: 'nulaunchpad',
+                                                screen: 'admin-service',
+                                                params: { service: String(service.id) },
+                                            }}
+                                            className="nlp:inline-flex nlp:items-center nlp:rounded-md nlp:border nlp:border-border nlp:px-2.5 nlp:py-1.5 nlp:text-xs nlp:font-medium nlp:hover:bg-accent/10"
                                         >
-                                            <Info className="nlp:size-3.5" aria-hidden />
-                                            {service.kind === 'agent' ? 'Manage' : 'Details'}
-                                        </Button>
-                                        <Button
-                                            isSecondary
-                                            size="xsmall"
-                                            onClick={() => edit(service)}
+                                            Open
+                                        </PanelLink>
+                                        <PanelLink
+                                            destination={{
+                                                extension: 'nulaunchpad',
+                                                screen: 'admin-service-editor',
+                                                params: { service: String(service.id) },
+                                            }}
                                             aria-label={`Edit ${service.label}`}
+                                            className="nlp:inline-flex nlp:items-center nlp:gap-1.5 nlp:rounded-md nlp:border nlp:border-border nlp:px-2.5 nlp:py-1.5 nlp:text-xs nlp:font-medium nlp:hover:bg-accent/10"
                                         >
                                             <Pencil className="nlp:size-3.5" aria-hidden />
-                                        </Button>
+                                            Edit
+                                        </PanelLink>
                                         <Button
                                             isSecondary
                                             size="xsmall"
-                                            onClick={() => setDeleteTarget(service)}
+                                            type="button"
                                             aria-label={`Delete ${service.label}`}
+                                            onClick={() => setDeleteTarget(service)}
                                         >
                                             <Trash2 className="nlp:size-3.5" aria-hidden />
                                         </Button>
                                     </div>
-                                </div>
-                            ))}
-                        </div>
-                    ) : (
-                        <p className="nlp:py-8 nlp:text-center nlp:text-sm nlp:text-muted-foreground">
-                            No services yet. Add a link, Pterodactyl server, or host agent service on the left.
+                                </article>
+                            );
+                        })}
+                    </div>
+                ) : catalog.data ? (
+                    <div className="nlp:flex nlp:flex-col nlp:items-center nlp:gap-3 nlp:p-10 nlp:text-center">
+                        <p className="nlp:text-sm nlp:text-muted-foreground">
+                            No services yet. Add a link, Pterodactyl server, or host agent service.
                         </p>
-                    )}
-                </Card>
-            </div>
+                        <PanelLink
+                            destination={addDestination}
+                            className="nlp:text-sm nlp:font-medium nlp:text-foreground nlp:underline nlp:underline-offset-4"
+                        >
+                            Add the first service
+                        </PanelLink>
+                    </div>
+                ) : null}
+            </section>
 
             <Dialog.Confirm
                 open={deleteTarget !== null}
@@ -429,27 +361,83 @@ export default function AdminLinksScreen() {
                     }
                 }}
             >
-                {deleteTarget?.label} will be removed from the Launchpad. This does not change the
-                {deleteTarget?.kind === 'pterodactyl'
-                    ? ' Pterodactyl server'
-                    : deleteTarget?.kind === 'agent'
-                        ? ' host agent service'
-                        : ' linked service'} itself.
+                {deleteTarget && (
+                    <div className="nlp:grid nlp:gap-3">
+                        <ServiceKeyConflicts service={deleteTarget} action="delete" />
+                        <p>
+                            {deleteTarget.label} will be removed from the Launchpad. This does not
+                            change the
+                            {deleteTarget.kind === 'pterodactyl'
+                                ? ' Pterodactyl server'
+                                : deleteTarget.kind === 'agent'
+                                    ? ' host agent service'
+                                    : ' linked service'} itself.
+                        </p>
+                    </div>
+                )}
             </Dialog.Confirm>
-
-            <ServiceDetailDialog
-                service={detailRuntimeService}
-                health={detailHealth}
-                server={detailServer}
-                apiKeyMasked={detailService?.api_key_masked}
-                liteLlm={liteLlm.data}
-                liteLlmLoading={detailIsLiteLlm && liteLlm.isLoading}
-                liteLlmRefreshing={liteLlm.isFetching}
-                liteLlmError={liteLlm.isError ? httpErrorToHuman(liteLlm.error) : null}
-                onLiteLlmRefresh={() => void liteLlm.refetch()}
-                showAccessKeys
-                onClose={() => setDetailId(null)}
-            />
         </PageContentBlock>
     );
+}
+
+type HealthSource = 'nuLaunchpad' | 'host-agent';
+
+interface HealthDisplay {
+    result: HealthResult | undefined;
+    enabled: boolean;
+    source: HealthSource | null;
+}
+
+function listLinkHealth(
+    service: AdminService,
+    result: HealthResult | undefined,
+    hasResult: boolean
+): HealthDisplay {
+    const enabled = service.is_visible && service.health_enabled;
+
+    return {
+        result: enabled ? result : undefined,
+        enabled,
+        source: enabled && hasResult ? 'nuLaunchpad' : null,
+    };
+}
+
+function listAgentHealth(
+    runtime: AgentRuntimeService | undefined,
+    options: {
+        pending: boolean;
+        error: string | null;
+        hostUnavailable: boolean;
+        hostMessage: string | null;
+        checkedAt: string;
+    }
+): HealthDisplay {
+    if (runtime?.last_health) {
+        return { result: runtime.last_health, enabled: true, source: 'host-agent' };
+    }
+
+    if (options.pending && !runtime) {
+        return { result: undefined, enabled: true, source: null };
+    }
+
+    if (runtime && !runtime.health_enabled && !options.hostUnavailable) {
+        return { result: undefined, enabled: false, source: null };
+    }
+
+    return {
+        result: {
+            state: 'unknown',
+            http_status: null,
+            latency_ms: null,
+            checked_at: options.checkedAt,
+            message: options.error
+                ?? (options.hostUnavailable
+                    ? options.hostMessage || 'Could not check'
+                    : runtime
+                        ? 'The host agent has not reported a health result yet.'
+                        : 'Could not check'),
+        },
+        enabled: true,
+        source: null,
+    };
 }

@@ -1,0 +1,113 @@
+import { useQuery } from '@tanstack/react-query';
+import { Badge, httpErrorToHuman } from '@pterodactyl/sdk';
+import { getAgentMetrics } from '../../api';
+import { formatBytes, formatPercent, pressureLabel } from '../../logic';
+import { ServiceSection } from './ServicePrimitives';
+
+/**
+ * Live CPU, memory and GPU load for the Mac running the host agent. The agent
+ * caches its own reading for a few seconds, so a 10 second poll costs one
+ * sample per interval rather than one per request.
+ */
+export function HostMetricsSection() {
+    const metricsQuery = useQuery({
+        queryKey: ['nulaunchpad', 'host-metrics'],
+        queryFn: getAgentMetrics,
+        refetchInterval: 10_000,
+        staleTime: 5_000,
+        retry: false,
+    });
+
+    const metrics = metricsQuery.data?.metrics;
+
+    return (
+        <ServiceSection
+            title="Host metrics"
+            actions={<Badge tone="neutral" variant="soft">Every 10 s</Badge>}
+        >
+            {metricsQuery.isPending ? (
+                <p role="status" className="nlp:text-sm nlp:text-muted-foreground">
+                    Reading host metrics…
+                </p>
+            ) : metricsQuery.isError || !metrics ? (
+                <p role="status" className="nlp:text-sm nlp:text-muted-foreground">
+                    Host metrics are unavailable. {httpErrorToHuman(metricsQuery.error)}
+                </p>
+            ) : (
+                <>
+                    {metrics.gpu.model ? (
+                        <p className="nlp:text-xs nlp:text-muted-foreground">{metrics.gpu.model}</p>
+                    ) : null}
+                    <div className="nlp:mt-4 nlp:grid nlp:min-w-0 nlp:gap-3 nlp:sm:grid-cols-3">
+                        <MetricCard
+                            label="CPU"
+                            value={formatPercent(metrics.cpu.usage_percent)}
+                            percent={metrics.cpu.usage_percent}
+                            detail={metrics.cpu.load_average
+                                ? `Load average ${metrics.cpu.load_average.map((value) => value.toFixed(2)).join(' / ')}`
+                                : 'Load average is unavailable.'}
+                        />
+                        <MetricCard
+                            label="Memory"
+                            value={pressureLabel(metrics.memory.pressure)}
+                            percent={null}
+                            detail={[
+                                `${formatBytes(metrics.memory.available_bytes)} available of ${formatBytes(metrics.memory.total_bytes)}`,
+                                metrics.memory.swap_used_bytes !== null
+                                    ? `swap ${formatBytes(metrics.memory.swap_used_bytes)}`
+                                    : null,
+                            ].filter(Boolean).join(' · ')}
+                        />
+                        <MetricCard
+                            label="GPU"
+                            value={formatPercent(metrics.gpu.utilization_percent)}
+                            percent={metrics.gpu.utilization_percent}
+                            detail={metrics.gpu.utilization_percent === null
+                                ? 'GPU utilization is not reported on this Mac.'
+                                : metrics.gpu.memory_used_bytes !== null
+                                    ? `${formatBytes(metrics.gpu.memory_used_bytes)} GPU memory`
+                                    : (metrics.gpu.model ?? 'GPU memory is not reported.')}
+                        />
+                    </div>
+                </>
+            )}
+        </ServiceSection>
+    );
+}
+
+function MetricCard({
+    label,
+    value,
+    percent,
+    detail,
+}: {
+    label: string;
+    value: string;
+    percent: number | null;
+    detail: string;
+}) {
+    const width = percent === null ? 0 : Math.min(100, Math.max(0, percent));
+
+    return (
+        <div className="nlp:min-w-0 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3">
+            <div className="nlp:flex nlp:items-baseline nlp:justify-between nlp:gap-2">
+                <span className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                    {label}
+                </span>
+                <span className="nlp:text-lg nlp:font-semibold">{value}</span>
+            </div>
+            {percent !== null ? (
+                <div
+                    className="nlp:mt-2 nlp:h-1.5 nlp:w-full nlp:overflow-hidden nlp:rounded-full nlp:bg-muted"
+                    role="presentation"
+                >
+                    <div
+                        className="nlp:h-full nlp:rounded-full nlp:bg-primary"
+                        style={{ width: `${width}%` }}
+                    />
+                </div>
+            ) : null}
+            <p className="nlp:mt-2 nlp:break-words nlp:text-xs nlp:text-muted-foreground">{detail}</p>
+        </div>
+    );
+}

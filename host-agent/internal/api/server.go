@@ -403,7 +403,7 @@ func (s *Server) executeModelControl(operationID string, target config.ModelsCon
 
 	if message != "" {
 		code := "upstream_error"
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || message == inventory.LoadTimeoutMessage {
 			code = "upstream_timeout"
 		}
 		s.finishModel(operation, operations.Failed, code, message)

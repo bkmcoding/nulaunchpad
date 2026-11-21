@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,6 +24,11 @@ const (
 	loadPath                = "/api/v1/models/load"
 	unloadPath              = "/api/v1/models/unload"
 )
+
+// LoadTimeoutMessage is returned when LM Studio accepted the request but did
+// not finish loading before the configured timeout. The API records this as
+// upstream_timeout instead of an unreachable-server error.
+const LoadTimeoutMessage = "LM Studio did not answer before the load timeout. The model may still be loading."
 
 // ControlResult is the allowlisted view of an LM Studio load or unload
 // response. Only identifiers, state, and load duration leave the host.
@@ -114,13 +121,12 @@ func (s Source) post(
 		client = health.NewHTTPClient()
 	}
 
-	clone := *client
-	clone.Timeout = time.Duration(target.EffectiveLoadTimeoutMS()) * time.Millisecond
+	clone := controlClient(client, time.Duration(target.EffectiveLoadTimeoutMS())*time.Millisecond)
 
 	response, err := clone.Do(request)
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", "", nil, "LM Studio did not answer before the load timeout. The model may still be loading."
+		if loadTimedOut(ctx, err) {
+			return "", "", nil, LoadTimeoutMessage
 		}
 
 		return "", "", nil, "The LM Studio server could not be reached."
@@ -182,6 +188,40 @@ func (s Source) post(
 	}
 
 	return status, instanceID, decoded.LoadTimeSeconds, ""
+}
+
+// controlClient gives model loads their full configured timeout. The shared
+// health transport has a 5s response-header timeout for fast probes; LM Studio
+// does not send load response headers until the model is in memory, which can
+// take longer than that even for a model that fits.
+func controlClient(base *http.Client, timeout time.Duration) *http.Client {
+	clone := *base
+	clone.Timeout = timeout
+
+	if transport, ok := base.Transport.(*http.Transport); ok {
+		transport = transport.Clone()
+		transport.ResponseHeaderTimeout = timeout
+		clone.Transport = transport
+	}
+
+	return &clone
+}
+
+// loadTimedOut reports whether err means LM Studio accepted the request but
+// did not finish before the load timeout. A timeout while dialing never
+// reached the server, so it stays an unreachable-server error.
+func loadTimedOut(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		return false
+	}
+
+	var dialErr *net.OpError
+	return !errors.As(err, &dialErr) || dialErr.Op != "dial"
 }
 
 // origins derives the LM Studio origin from the validated inventory URL. The

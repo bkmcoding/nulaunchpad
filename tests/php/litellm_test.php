@@ -1358,6 +1358,10 @@ PHP);
         $agent->hostError = new AgentException('agent_disabled', 'The host agent is disabled.', 403);
         $disabled = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->inventory(settings());
         assertTrue(str_contains((string) $disabled['message'], 'disabled'), 'disabled agent message');
+
+        $agent->hostError = new AgentException('transport_error', 'The host agent connection failed.', 502);
+        $unreachable = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->inventory(settings());
+        assertTrue(str_contains((string) $unreachable['message'], 'could not be reached'), 'unreachable agent message');
     });
 
     test('LM Studio inventory rejects an invalid host agent payload', function (): void {

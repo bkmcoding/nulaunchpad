@@ -294,21 +294,32 @@ final class HostAgentClient implements AgentInventoryClient
     private function throwResponseError(AgentResponse $response, bool $control): never
     {
         $agentCode = null;
+        $agentMessage = null;
         $error = json_decode($response->body, true);
         if (is_array($error) && is_array($error['error'] ?? null)) {
             $candidate = $error['error']['code'] ?? null;
             if (is_string($candidate) && preg_match('/^[a-z0-9_]{1,64}$/', $candidate)) {
                 $agentCode = $candidate;
             }
+
+            $candidate = $error['error']['message'] ?? null;
+            if (is_string($candidate) && trim($candidate) !== '') {
+                $agentMessage = mb_substr(trim($candidate), 0, 300);
+            }
         }
 
-        $possiblyDispatched = $control && $response->status >= 500;
+        // A 502 means the agent answered and its upstream failed, so the
+        // action was definitively not queued. A timeout or a bare 5xx may
+        // still have dispatched a control action.
+        $possiblyDispatched = $control && $response->status >= 500 && $response->status !== 502;
         $httpStatus = match (true) {
             $response->status === 401 => 502,
             $response->status === 403 => 502,
             $response->status === 404 => 502,
             $response->status === 409 => 409,
             $response->status === 429 => 429,
+            $response->status === 502 => 502,
+            $response->status === 504 => 504,
             $response->status >= 500 => 503,
             default => 502,
         };
@@ -322,10 +333,13 @@ final class HostAgentClient implements AgentInventoryClient
                 default => 'state_conflict',
             },
             $response->status === 429 => 'rate_limited',
+            $response->status === 502 => 'upstream_error',
+            $response->status === 504 => 'upstream_timeout',
             $response->status >= 500 => 'unavailable',
             default => 'agent_error',
         };
         $message = match ($errorCode) {
+            'upstream_error', 'upstream_timeout' => $agentMessage ?? 'The host agent could not complete the request.',
             'operation_in_progress' => 'The host agent already has an operation in progress for this service.',
             'idempotency_conflict' => 'The host agent rejected the idempotency key.',
             'state_conflict' => 'The host agent refused the action because the service state changed.',

@@ -161,6 +161,9 @@ namespace {
         /** @var list<array{action: string, base: string, identifier: string}> */
         public array $controlCalls = [];
 
+        /** @var list<int> */
+        public array $loadTimeouts = [];
+
         /** @var list<LiteLlmResponse> */
         public array $controlResponses = [];
 
@@ -171,9 +174,10 @@ namespace {
             return array_shift($this->inventoryResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
         }
 
-        public function loadModel(string $baseUrl, string $model): LiteLlmResponse
+        public function loadModel(string $baseUrl, string $model, int $timeoutMs): LiteLlmResponse
         {
             $this->controlCalls[] = ['action' => 'load', 'base' => $baseUrl, 'identifier' => $model];
+            $this->loadTimeouts[] = $timeoutMs;
 
             return array_shift($this->controlResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
         }
@@ -1089,6 +1093,24 @@ PHP);
         );
     });
 
+    test('LM Studio direct load uses the configured model load timeout', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm"}', 5);
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm"}', 5);
+
+        $service = new LmStudioModelService($http);
+        $service->load(settings(), 'local-llm');
+
+        ExtensionSettingsRegistry::$settings['agent_model_load_timeout_ms'] = 240000;
+        $service->load(settings(), 'local-llm');
+
+        assertSame([180000, 240000], $http->loadTimeouts);
+    });
+
     test('LM Studio model control explains an LM Studio build without the v1 endpoints', function (): void {
         ExtensionSettingsRegistry::$settings = [
             'agent_lmstudio_service_id' => '',
@@ -1120,6 +1142,25 @@ PHP);
         assertSame(null, $result['model']);
         assertTrue(str_contains((string) $result['message'], 'could not find'), 'missing-model message missing');
         assertTrue(! str_contains((string) $result['message'], '0.4.0'), 'version guidance shown for a known endpoint');
+    });
+
+    test('LM Studio model control surfaces the agent upstream error', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control']];
+        $agent->controlError = new AgentException(
+            'upstream_error',
+            'LM Studio could not find that downloaded model or loaded instance.',
+            502,
+        );
+
+        $result = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->load(settings(), 'missing/model');
+
+        assertSame(null, $result['model']);
+        assertSame(null, $result['status']);
+        assertSame('LM Studio could not find that downloaded model or loaded instance.', $result['message']);
     });
 
     test('LM Studio inventory maps host agent failures to actionable messages', function (): void {

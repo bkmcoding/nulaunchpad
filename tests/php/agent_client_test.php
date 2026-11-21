@@ -327,6 +327,66 @@ try {
     $assert($exception->possiblyDispatched === false, 'models 404 was marked ambiguous');
 }
 
+$upstreamErrorTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(502, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode([
+            'error' => [
+                'code' => 'upstream_error',
+                'message' => 'LM Studio could not find that downloaded model or loaded instance.',
+                'request_id' => $headers['X-NLP-Request-Id'],
+            ],
+        ], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($config, $upstreamErrorTransport))->loadModel('lmstudio', 'local-llm');
+    $failures[] = 'an upstream model error was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'upstream_error', 'upstream 502 did not map to upstream_error');
+    $assert($exception->httpStatus === 502, 'upstream 502 did not stay 502');
+    $assert($exception->possiblyDispatched === false, 'a definitive upstream 502 was marked ambiguous');
+    $assert($exception->agentCode === 'upstream_error', 'upstream error code was not retained');
+    $assert(
+        $exception->getMessage() === 'LM Studio could not find that downloaded model or loaded instance.',
+        'upstream 502 lost the agent message: '.$exception->getMessage(),
+    );
+}
+
+$timeoutTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(504, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode([
+            'error' => [
+                'code' => 'upstream_timeout',
+                'message' => 'LM Studio did not answer before the load timeout. The model may still be loading.',
+                'request_id' => $headers['X-NLP-Request-Id'],
+            ],
+        ], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($config, $timeoutTransport))->loadModel('lmstudio', 'local-llm');
+    $failures[] = 'an upstream model timeout was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'upstream_timeout', 'upstream 504 did not map to upstream_timeout');
+    $assert($exception->httpStatus === 504, 'upstream 504 did not stay 504');
+    $assert($exception->possiblyDispatched === true, 'an upstream 504 was not marked ambiguous');
+    $assert($exception->agentCode === 'upstream_timeout', 'upstream timeout code was not retained');
+    $assert(
+        $exception->getMessage() === 'LM Studio did not answer before the load timeout. The model may still be loading.',
+        'upstream 504 lost the agent message: '.$exception->getMessage(),
+    );
+}
+
 $controlTransport = new class implements AgentTransport {
     /** @var list<array{headers: array<string, string>, body: string, url: string}> */
     public array $requests = [];

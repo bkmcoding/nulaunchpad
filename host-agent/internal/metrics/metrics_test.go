@@ -36,9 +36,7 @@ PhysMem: 56G used (2493M wired, 316M compressor), 7333M unused.
 `
 
 const sysctlFixture = `68719476736
-10
 total = 2048.00M  used = 123.25M  free = 1924.75M (encrypted)
-{ sec = 1763600000, usec = 0 } Thu Nov 20 00:00:00 2026
 `
 
 const ioregFixture = `    |   "PerformanceStatistics" = {"In use system memory (driver)"=0,"Device Utilization %"=18,"Renderer Utilization %"=18,"In use system memory"=393592832}
@@ -70,7 +68,6 @@ func TestSampleBuildsSnapshotFromSystemTools(t *testing.T) {
 		"/usr/bin/top":     topFixture,
 		"/usr/sbin/sysctl": sysctlFixture,
 		"/usr/sbin/ioreg":  ioregFixture,
-		"/usr/bin/sw_vers": "27.2\n",
 	}}
 
 	sampler := &Sampler{
@@ -81,12 +78,6 @@ func TestSampleBuildsSnapshotFromSystemTools(t *testing.T) {
 
 	snapshot := sampler.Sample(context.Background())
 
-	if snapshot.Host.CPUCount != 10 {
-		t.Fatalf("unexpected cpu count: %d", snapshot.Host.CPUCount)
-	}
-	if snapshot.Host.OSVersion != "27.2" {
-		t.Fatalf("unexpected os version: %q", snapshot.Host.OSVersion)
-	}
 	if snapshot.CPU.UsagePercent == nil || *snapshot.CPU.UsagePercent != 46.5 {
 		t.Fatalf("unexpected cpu usage: %v", snapshot.CPU.UsagePercent)
 	}
@@ -105,9 +96,6 @@ func TestSampleBuildsSnapshotFromSystemTools(t *testing.T) {
 	if snapshot.GPU.MemoryUsedBytes == nil || *snapshot.GPU.MemoryUsedBytes != 393592832 {
 		t.Fatalf("unexpected gpu memory: %v", snapshot.GPU.MemoryUsedBytes)
 	}
-	if snapshot.Host.UptimeSeconds == nil || *snapshot.Host.UptimeSeconds != 3600 {
-		t.Fatalf("unexpected uptime: %v", snapshot.Host.UptimeSeconds)
-	}
 }
 
 func TestSampleCachesReadings(t *testing.T) {
@@ -115,7 +103,6 @@ func TestSampleCachesReadings(t *testing.T) {
 		"/usr/bin/top":     topFixture,
 		"/usr/sbin/sysctl": sysctlFixture,
 		"/usr/sbin/ioreg":  ioregFixture,
-		"/usr/bin/sw_vers": "27.2\n",
 	}}
 	now := time.Unix(1763603600, 0)
 

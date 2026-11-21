@@ -80,7 +80,6 @@ beforeEach(() => {
     vi.mocked(getServers).mockResolvedValue([]);
     vi.mocked(getAgentMetrics).mockResolvedValue({
         metrics: {
-            host: { os_version: '27.2', cpu_count: 10, uptime_seconds: 7200 },
             cpu: { usage_percent: 12, load_average: [1, 2, 3] },
             memory: {
                 total_bytes: 68719476736,

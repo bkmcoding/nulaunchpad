@@ -19,15 +19,6 @@ export function HostMetricsSection() {
 
     const metrics = metricsQuery.data?.metrics;
 
-    const summary = metrics
-        ? [
-            metrics.gpu.model,
-            metrics.host.cpu_count > 0 ? `${metrics.host.cpu_count} CPU cores` : null,
-            metrics.host.os_version ? `macOS ${metrics.host.os_version}` : null,
-            formatUptime(metrics.host.uptime_seconds),
-        ].filter(Boolean).join(' · ')
-        : '';
-
     return (
         <ServiceSection
             title="Host metrics"
@@ -43,8 +34,8 @@ export function HostMetricsSection() {
                 </p>
             ) : (
                 <>
-                    {summary ? (
-                        <p className="nlp:text-xs nlp:text-muted-foreground">{summary}</p>
+                    {metrics.gpu.model ? (
+                        <p className="nlp:text-xs nlp:text-muted-foreground">{metrics.gpu.model}</p>
                     ) : null}
                     <div className="nlp:mt-4 nlp:grid nlp:min-w-0 nlp:gap-3 nlp:sm:grid-cols-3">
                         <MetricCard
@@ -130,19 +121,4 @@ function formatBytes(value: number | null): string {
     const gibibytes = value / (1024 ** 3);
 
     return `${gibibytes >= 10 ? gibibytes.toFixed(1) : gibibytes.toFixed(2)} GiB`;
-}
-
-function formatUptime(seconds?: number | null): string | null {
-    if (seconds === undefined || seconds === null || !Number.isFinite(seconds) || seconds < 0) {
-        return null;
-    }
-
-    const days = Math.floor(seconds / 86_400);
-    const hours = Math.floor((seconds % 86_400) / 3_600);
-
-    if (days > 0) {
-        return `up ${days}d ${hours}h`;
-    }
-
-    return `up ${hours}h`;
 }

@@ -178,11 +178,6 @@ beforeEach(() => {
     });
     vi.mocked(getAgentMetrics).mockResolvedValue({
         metrics: {
-            host: {
-                os_version: '27.2',
-                cpu_count: 10,
-                uptime_seconds: 90_000,
-            },
             cpu: { usage_percent: 22, load_average: [3.15, 4.6, 3.8] },
             memory: {
                 total_bytes: 68719476736,
@@ -556,7 +551,6 @@ describe('service page sections', () => {
         expect(screen.getByText(/32.0 GiB of 64.0 GiB used/)).toBeInTheDocument();
         expect(screen.getByText(/1.00 GiB GPU memory/)).toBeInTheDocument();
         expect(screen.getByText(/Apple M1 Max/)).toBeInTheDocument();
-        expect(screen.getByText(/up 1d 1h/)).toBeInTheDocument();
     });
 
     it('explains unavailable host metrics instead of showing zero load', async () => {

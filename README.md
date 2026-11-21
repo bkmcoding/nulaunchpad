@@ -211,7 +211,7 @@ Extension settings are registered by the provider and can be changed in **Admin 
 | `litellm_management_key` | empty | LiteLLM Management key or scoped proxy-admin key for `/key/list`, `/key/generate`, `/key/delete`, and `/model/info`; encrypted at rest and never sent to the frontend |
 | `lmstudio_base_url` | `http://host.docker.internal:1234` | Direct server-side LM Studio origin for the read-only inventory, used only when `agent_lmstudio_service_id` is empty |
 | `agent_lmstudio_service_id` | empty | Host agent service ID for the signed inventory and model load/unload. When set, the Panel reads and controls through the agent and LM Studio can stay on `127.0.0.1` |
-| `agent_model_load_timeout_ms` | `180000` | How long the browser waits for a model load. Keep it below the Panel web server's read timeouts (see [Long model loads](#long-model-loads)); a large local model can take minutes |
+| `agent_model_load_timeout_ms` | `180000` | How long the browser waits for a model load, through the host agent or directly. Keep it below the Panel web server's read timeouts (see [Long model loads](#long-model-loads)); a large local model can take minutes |
 | `cloudflare_api_token` | empty | Cloudflare API token for ComfyUI access-key provisioning; encrypted at rest and never sent to the frontend |
 | `cloudflare_account_id` | empty | Cloudflare account that owns the ComfyUI Access application |
 | `cloudflare_access_app_id` | empty | Cloudflare Access application ID for the ComfyUI hostname |

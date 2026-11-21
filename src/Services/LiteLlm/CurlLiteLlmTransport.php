@@ -5,8 +5,7 @@ namespace NuLaunchpad\Services\LiteLlm;
 final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
 {
     private const TIMEOUT_MS = 4000;
-    // A load holds the request open until the model is in memory.
-    private const LOAD_TIMEOUT_MS = 300000;
+    // An unload is quick; a load is bounded by the Panel setting instead.
     private const UNLOAD_TIMEOUT_MS = 15000;
     // /model/info includes each deployment's full parameter set and can
     // exceed 64 KiB with a normal local model list. Keep a bounded cap with
@@ -23,9 +22,9 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
         return $this->send('GET', $baseUrl, '/api/v0/models', null);
     }
 
-    public function loadModel(string $baseUrl, string $model): LiteLlmResponse
+    public function loadModel(string $baseUrl, string $model, int $timeoutMs): LiteLlmResponse
     {
-        return $this->send('POST', $baseUrl, '/api/v1/models/load', null, ['model' => $model], self::LOAD_TIMEOUT_MS);
+        return $this->send('POST', $baseUrl, '/api/v1/models/load', null, ['model' => $model], $timeoutMs);
     }
 
     public function unloadModel(string $baseUrl, string $instanceId): LiteLlmResponse

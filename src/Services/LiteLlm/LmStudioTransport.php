@@ -12,8 +12,9 @@ interface LmStudioTransport
 
     /**
      * Load one downloaded model into memory (LM Studio 0.4.0 or newer).
+     * The timeout is the Panel's configured model load timeout.
      */
-    public function loadModel(string $baseUrl, string $model): LiteLlmResponse;
+    public function loadModel(string $baseUrl, string $model, int $timeoutMs): LiteLlmResponse;
 
     /**
      * Remove one loaded model instance from memory.

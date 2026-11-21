@@ -245,8 +245,8 @@ class NuLaunchpadProvider extends ExtensionProvider
                 180000,
                 ['required', 'integer', 'min:10000', 'max:600000']
             )
-                ->label('Host agent model load timeout (ms)')
-                ->help('Maximum time the browser waits for a model load. Keep it below the Panel web server\'s limits (nginx fastcgi_read_timeout, PHP-FPM request_terminate_timeout, and any proxy read timeout), or the request is cut and the UI reports a failure while LM Studio keeps loading; refresh the Models tab to see the real state.')
+                ->label('Model load timeout (ms)')
+                ->help('Maximum time the browser waits for a model load, through the host agent or directly. Keep it below the Panel web server\'s limits (nginx fastcgi_read_timeout, PHP-FPM request_terminate_timeout, and any proxy read timeout), or the request is cut and the UI reports a failure while LM Studio keeps loading; refresh the Models tab to see the real state.')
                 ->field('number'),
         ]));
     }

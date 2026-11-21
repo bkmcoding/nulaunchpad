@@ -237,11 +237,6 @@ export interface LmStudioModelControl {
 }
 
 export interface HostMetrics {
-    host: {
-        os_version?: string;
-        cpu_count: number;
-        uptime_seconds?: number | null;
-    };
     cpu: {
         usage_percent: number | null;
         load_average?: number[];

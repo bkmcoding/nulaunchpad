@@ -31,16 +31,9 @@ func (ExecRunner) Output(ctx context.Context, name string, args ...string) ([]by
 // that could not be read are null rather than zero, because 0% GPU use is a
 // real value.
 type Snapshot struct {
-	Host   Host   `json:"host"`
 	CPU    CPU    `json:"cpu"`
 	Memory Memory `json:"memory"`
 	GPU    GPU    `json:"gpu"`
-}
-
-type Host struct {
-	OSVersion     string `json:"os_version,omitempty"`
-	CPUCount      int    `json:"cpu_count"`
-	UptimeSeconds *int64 `json:"uptime_seconds,omitempty"`
 }
 
 type CPU struct {
@@ -69,7 +62,6 @@ var (
 	utilPattern    = regexp.MustCompile(`"Device Utilization %"=([0-9]+)`)
 	gpuMemPattern  = regexp.MustCompile(`"In use system memory"=([0-9]+)`)
 	gpuNamePattern = regexp.MustCompile(`"model" = "([^"]+)"`)
-	bootPattern    = regexp.MustCompile(`sec = ([0-9]+)`)
 )
 
 // Sampler caches one reading for TTL so polling from the Panel does not start
@@ -109,7 +101,6 @@ func (s *Sampler) sample(ctx context.Context) Snapshot {
 	defer cancel()
 
 	snapshot := Snapshot{}
-	now := s.now()
 
 	if output, err := s.runner().Output(ctx, "/usr/bin/top", "-l", "2", "-n", "0", "-s", "1"); err == nil {
 		text := string(output)
@@ -122,18 +113,12 @@ func (s *Sampler) sample(ctx context.Context) Snapshot {
 		snapshot.Memory.UsedBytes = parsePhysMem(text)
 	}
 
-	if output, err := s.runner().Output(ctx, "/usr/sbin/sysctl", "-n", "hw.memsize", "hw.ncpu", "vm.swapusage", "kern.boottime"); err == nil {
-		applySysctl(&snapshot, string(output), now)
+	if output, err := s.runner().Output(ctx, "/usr/sbin/sysctl", "-n", "hw.memsize", "vm.swapusage"); err == nil {
+		applySysctl(&snapshot, string(output))
 	}
 
 	if output, err := s.runner().Output(ctx, "/usr/sbin/ioreg", "-r", "-c", "IOAccelerator", "-l"); err == nil {
 		applyAccelerator(&snapshot, string(output))
-	}
-
-	if output, err := s.runner().Output(ctx, "/usr/bin/sw_vers", "-productVersion"); err == nil {
-		if version := strings.TrimSpace(string(output)); version != "" {
-			snapshot.Host.OSVersion = version
-		}
 	}
 
 	if snapshot.Memory.TotalBytes != nil && snapshot.Memory.UsedBytes != nil && *snapshot.Memory.TotalBytes > 0 {
@@ -160,7 +145,7 @@ func (s *Sampler) now() time.Time {
 	return time.Now()
 }
 
-func applySysctl(snapshot *Snapshot, output string, now time.Time) {
+func applySysctl(snapshot *Snapshot, output string) {
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 
@@ -171,24 +156,9 @@ func applySysctl(snapshot *Snapshot, output string, now time.Time) {
 			if match := swapPattern.FindStringSubmatch(line); match != nil {
 				snapshot.Memory.SwapUsedBytes = sizeBytes(match[1], match[2])
 			}
-		case strings.Contains(line, "sec ="):
-			if match := bootPattern.FindStringSubmatch(line); match != nil {
-				if seconds, err := strconv.ParseInt(match[1], 10, 64); err == nil {
-					uptime := int64(now.Sub(time.Unix(seconds, 0)).Seconds())
-					if uptime >= 0 {
-						snapshot.Host.UptimeSeconds = &uptime
-					}
-				}
-			}
 		default:
-			if value, err := strconv.ParseInt(line, 10, 64); err == nil {
-				if snapshot.Memory.TotalBytes == nil && value > 0 {
-					snapshot.Memory.TotalBytes = &value
-					continue
-				}
-				if snapshot.Host.CPUCount == 0 && value > 0 && value < 4096 {
-					snapshot.Host.CPUCount = int(value)
-				}
+			if value, err := strconv.ParseInt(line, 10, 64); err == nil && snapshot.Memory.TotalBytes == nil && value > 0 {
+				snapshot.Memory.TotalBytes = &value
 			}
 		}
 	}

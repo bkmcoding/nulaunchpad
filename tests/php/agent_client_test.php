@@ -241,20 +241,46 @@ $modelControlTransport = new class implements AgentTransport {
     public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
     {
         $this->requests[] = compact('method', 'url', 'headers', 'body');
+        $path = parse_url($url, PHP_URL_PATH) ?: '';
+        $operationId = 'op_'.str_repeat('a', 32);
 
-        return new AgentResponse(200, [
+        if ($method === 'GET') {
+            $operation = [
+                'id' => $operationId,
+                'service_id' => 'lmstudio',
+                'action' => 'load',
+                'state' => 'succeeded',
+                'accepted_at' => '2026-11-21T01:00:00Z',
+                'started_at' => '2026-11-21T01:00:00Z',
+                'finished_at' => '2026-11-21T01:00:04Z',
+                'error_code' => null,
+                'message' => null,
+            ];
+            $status = 200;
+        } else {
+            $operation = [
+                'id' => $operationId,
+                'service_id' => 'lmstudio',
+                'action' => basename($path),
+                'state' => 'queued',
+                'accepted_at' => '2026-11-21T01:00:00Z',
+                'started_at' => null,
+                'finished_at' => null,
+                'error_code' => null,
+                'message' => null,
+            ];
+            $status = 202;
+        }
+
+        return new AgentResponse($status, [
             'content-type' => ['application/json'],
             'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
-        ], json_encode([
-            'instance_id' => 'local-llm',
-            'status' => 'loaded',
-            'load_time_seconds' => 4.2,
-        ], JSON_THROW_ON_ERROR));
+        ], json_encode(['operation' => $operation], JSON_THROW_ON_ERROR));
     }
 };
 
 $controlClient = new HostAgentClient($config, $modelControlTransport);
-$loaded = $controlClient->loadModel('lmstudio', 'local-llm');
+$loadOperation = $controlClient->startModelControl('lmstudio', 'load', 'local-llm');
 $controlRequest = $modelControlTransport->requests[0];
 $controlPath = parse_url($controlRequest['url'], PHP_URL_PATH);
 
@@ -280,9 +306,10 @@ $assert(
     ),
     'model load signature does not cover the JSON body',
 );
-$assert($loaded['status'] === 'loaded', 'model load response lost the status');
+$assert($loadOperation->state === 'queued', 'model load did not return a queued operation');
+$assert($loadOperation->action === 'load', 'model load operation lost its action');
 
-$controlClient->unloadModel('lmstudio', 'local-llm');
+$controlClient->startModelControl('lmstudio', 'unload', 'local-llm');
 $unloadRequest = $modelControlTransport->requests[1];
 $assert(
     parse_url($unloadRequest['url'], PHP_URL_PATH) === '/v1/services/lmstudio/models/unload',
@@ -294,8 +321,17 @@ $assert(
     'model unload reused the load idempotency key',
 );
 
+$polled = $controlClient->modelOperation('op_'.str_repeat('a', 32));
+$pollRequest = $modelControlTransport->requests[2];
+$assert($pollRequest['method'] === 'GET', 'model operation poll was not a GET');
+$assert(
+    parse_url($pollRequest['url'], PHP_URL_PATH) === '/v1/operations/op_'.str_repeat('a', 32),
+    'model operation poll target was '.parse_url($pollRequest['url'], PHP_URL_PATH),
+);
+$assert($polled->state === 'succeeded', 'model operation poll lost the state');
+
 try {
-    $controlClient->loadModel('lmstudio', "bad\nmodel");
+    $controlClient->startModelControl('lmstudio', 'load', "bad\nmodel");
     $failures[] = 'a model identifier with a control character was accepted';
 } catch (AgentException $exception) {
     $assert($exception->errorCode === 'invalid_model', 'invalid model identifier was not typed');
@@ -344,7 +380,7 @@ $upstreamErrorTransport = new class implements AgentTransport {
 };
 
 try {
-    (new HostAgentClient($config, $upstreamErrorTransport))->loadModel('lmstudio', 'local-llm');
+    (new HostAgentClient($config, $upstreamErrorTransport))->startModelControl('lmstudio', 'load', 'local-llm');
     $failures[] = 'an upstream model error was accepted';
 } catch (AgentException $exception) {
     $assert($exception->errorCode === 'upstream_error', 'upstream 502 did not map to upstream_error');
@@ -374,7 +410,7 @@ $timeoutTransport = new class implements AgentTransport {
 };
 
 try {
-    (new HostAgentClient($config, $timeoutTransport))->loadModel('lmstudio', 'local-llm');
+    (new HostAgentClient($config, $timeoutTransport))->startModelControl('lmstudio', 'load', 'local-llm');
     $failures[] = 'an upstream model timeout was accepted';
 } catch (AgentException $exception) {
     $assert($exception->errorCode === 'upstream_timeout', 'upstream 504 did not map to upstream_timeout');
@@ -459,7 +495,7 @@ $conflictTransport = new class($operationBody) implements AgentTransport {
             'content-type' => ['application/json'],
             'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
         ], json_encode([
-            'error' => ['code' => 'operation_in_progress', 'message' => 'busy', 'request_id' => $headers['X-NLP-Request-Id']],
+            'error' => ['code' => 'control_in_progress', 'message' => 'busy', 'request_id' => $headers['X-NLP-Request-Id']],
         ], JSON_THROW_ON_ERROR));
     }
 };
@@ -468,8 +504,8 @@ try {
     (new HostAgentClient($controlConfig, $conflictTransport))->stop('llm', $idempotency, $requestId);
     $failures[] = 'control conflict was accepted';
 } catch (AgentException $exception) {
-    $assert($exception->errorCode === 'operation_in_progress', 'control conflict was not typed');
-    $assert($exception->agentCode === 'operation_in_progress', 'agent error code was not retained');
+    $assert($exception->errorCode === 'control_in_progress', 'control conflict was not typed');
+    $assert($exception->agentCode === 'control_in_progress', 'agent error code was not retained');
     $assert($exception->httpStatus === 409, 'control conflict did not map to 409');
     $assert($exception->possiblyDispatched === false, 'definitive 409 was marked ambiguous');
 }

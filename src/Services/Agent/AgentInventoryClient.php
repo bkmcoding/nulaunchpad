@@ -17,10 +17,9 @@ interface AgentInventoryClient
     /**
      * @return array<string, mixed>
      */
-    public function loadModel(string $serviceId, string $model): array;
+    public function hostMetrics(): array;
 
-    /**
-     * @return array<string, mixed>
-     */
-    public function unloadModel(string $serviceId, string $instanceId): array;
+    public function startModelControl(string $serviceId, string $action, string $identifier): AgentOperation;
+
+    public function modelOperation(string $operationId): AgentOperation;
 }

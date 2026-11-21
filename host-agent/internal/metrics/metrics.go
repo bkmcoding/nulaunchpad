@@ -42,10 +42,10 @@ type CPU struct {
 }
 
 type Memory struct {
-	TotalBytes    *int64   `json:"total_bytes"`
-	UsedBytes     *int64   `json:"used_bytes"`
-	UsedPercent   *float64 `json:"used_percent"`
-	SwapUsedBytes *int64   `json:"swap_used_bytes"`
+	TotalBytes     *int64  `json:"total_bytes"`
+	AvailableBytes *int64  `json:"available_bytes"`
+	SwapUsedBytes  *int64  `json:"swap_used_bytes"`
+	Pressure       *string `json:"pressure,omitempty"`
 }
 
 type GPU struct {
@@ -55,13 +55,16 @@ type GPU struct {
 }
 
 var (
-	loadPattern    = regexp.MustCompile(`Load Avg:\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+)`)
-	cpuPattern     = regexp.MustCompile(`CPU usage:\s*([0-9.]+)% user,\s*([0-9.]+)% sys,\s*([0-9.]+)% idle`)
-	memPattern     = regexp.MustCompile(`PhysMem:\s*([0-9.]+)([BKMGTP]) used`)
-	swapPattern    = regexp.MustCompile(`used = ([0-9.]+)([BKMGTP])`)
-	utilPattern    = regexp.MustCompile(`"Device Utilization %"=([0-9]+)`)
-	gpuMemPattern  = regexp.MustCompile(`"In use system memory"=([0-9]+)`)
-	gpuNamePattern = regexp.MustCompile(`"model" = "([^"]+)"`)
+	loadPattern            = regexp.MustCompile(`Load Avg:\s*([0-9.]+),\s*([0-9.]+),\s*([0-9.]+)`)
+	cpuPattern             = regexp.MustCompile(`CPU usage:\s*([0-9.]+)% user,\s*([0-9.]+)% sys,\s*([0-9.]+)% idle`)
+	swapPattern            = regexp.MustCompile(`used = ([0-9.]+)([BKMGTP])`)
+	pageSizePattern        = regexp.MustCompile(`page size of ([0-9]+) bytes`)
+	freePagePattern        = regexp.MustCompile(`Pages free:\s+([0-9]+)\.`)
+	inactivePagePattern    = regexp.MustCompile(`Pages inactive:\s+([0-9]+)\.`)
+	speculativePagePattern = regexp.MustCompile(`Pages speculative:\s+([0-9]+)\.`)
+	utilPattern            = regexp.MustCompile(`"Device Utilization %"=([0-9]+)`)
+	gpuMemPattern          = regexp.MustCompile(`"In use system memory"=([0-9]+)`)
+	gpuNamePattern         = regexp.MustCompile(`"model" = "([^"]+)"`)
 )
 
 // Sampler caches one reading for TTL so polling from the Panel does not start
@@ -109,21 +112,24 @@ func (s *Sampler) sample(ctx context.Context) Snapshot {
 			snapshot.CPU.LoadAverage = load
 		}
 		snapshot.CPU.UsagePercent = parseCPUUsage(text)
-
-		snapshot.Memory.UsedBytes = parsePhysMem(text)
 	}
 
 	if output, err := s.runner().Output(ctx, "/usr/sbin/sysctl", "-n", "hw.memsize", "vm.swapusage"); err == nil {
 		applySysctl(&snapshot, string(output))
 	}
 
-	if output, err := s.runner().Output(ctx, "/usr/sbin/ioreg", "-r", "-c", "IOAccelerator", "-l"); err == nil {
-		applyAccelerator(&snapshot, string(output))
+	if output, err := s.runner().Output(ctx, "/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"); err == nil {
+		if level, err := strconv.Atoi(strings.TrimSpace(string(output))); err == nil {
+			snapshot.Memory.Pressure = pressureLevel(level)
+		}
 	}
 
-	if snapshot.Memory.TotalBytes != nil && snapshot.Memory.UsedBytes != nil && *snapshot.Memory.TotalBytes > 0 {
-		percent := round1(float64(*snapshot.Memory.UsedBytes) / float64(*snapshot.Memory.TotalBytes) * 100)
-		snapshot.Memory.UsedPercent = &percent
+	if output, err := s.runner().Output(ctx, "/usr/bin/vm_stat"); err == nil {
+		applyVMStat(&snapshot, string(output))
+	}
+
+	if output, err := s.runner().Output(ctx, "/usr/sbin/ioreg", "-r", "-c", "IOAccelerator", "-l"); err == nil {
+		applyAccelerator(&snapshot, string(output))
 	}
 
 	return snapshot
@@ -162,6 +168,55 @@ func applySysctl(snapshot *Snapshot, output string) {
 			}
 		}
 	}
+}
+
+// applyVMStat treats free, inactive and speculative pages as available, which
+// matches what macOS can hand out without compressing or swapping. Raw used
+// percent counts cache and reads as pressure when there is none.
+func applyVMStat(snapshot *Snapshot, output string) {
+	size := 0
+	if match := pageSizePattern.FindStringSubmatch(output); match != nil {
+		if parsed, err := strconv.Atoi(match[1]); err == nil && parsed > 0 {
+			size = parsed
+		}
+	}
+	if size == 0 {
+		return
+	}
+
+	pages := int64(0)
+	for _, pattern := range []*regexp.Regexp{freePagePattern, inactivePagePattern, speculativePagePattern} {
+		match := pattern.FindStringSubmatch(output)
+		if match == nil {
+			continue
+		}
+		parsed, err := strconv.ParseInt(match[1], 10, 64)
+		if err == nil && parsed > 0 {
+			pages += parsed
+		}
+	}
+	if pages == 0 {
+		return
+	}
+
+	available := pages * int64(size)
+	snapshot.Memory.AvailableBytes = &available
+}
+
+func pressureLevel(level int) *string {
+	name := ""
+	switch {
+	case level == 1:
+		name = "normal"
+	case level == 2:
+		name = "warning"
+	case level >= 4:
+		name = "critical"
+	default:
+		return nil
+	}
+
+	return &name
 }
 
 func applyAccelerator(snapshot *Snapshot, output string) {
@@ -213,15 +268,6 @@ func parseCPUUsage(output string) *float64 {
 	percent := round1(100 - idle)
 
 	return &percent
-}
-
-func parsePhysMem(output string) *int64 {
-	match := lastMatch(memPattern, output)
-	if match == nil {
-		return nil
-	}
-
-	return sizeBytes(match[1], match[2])
 }
 
 func lastMatch(pattern *regexp.Regexp, output string) []string {

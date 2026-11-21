@@ -31,7 +31,7 @@ final class LmStudioModelService
      *
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null}>
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>
      * }
      */
     public function inventory(ExtensionSettingsRegistry $settings): array
@@ -76,16 +76,19 @@ final class LmStudioModelService
     }
 
     /**
-     * Load one downloaded model into memory. When an agent service ID is
-     * configured the load runs through the signed host agent, so LM Studio can
-     * stay bound to loopback.
+     * Queue one downloaded model for loading into memory. Through the agent
+     * this returns an operation immediately; a direct LM Studio load still
+     * runs synchronously and returns its result.
      *
      * @return array{
-     *     message: string|null,
-     *     model: string|null,
-     *     status: string|null,
-     *     instance_id: string|null,
-     *     load_time_seconds: float|null
+     *     operation: array<string, mixed>|null,
+     *     result: array{
+     *         message: string|null,
+     *         model: string|null,
+     *         status: string|null,
+     *         instance_id: string|null,
+     *         load_time_seconds: float|null
+     *     }|null
      * }
      */
     public function load(ExtensionSettingsRegistry $settings, string $model): array
@@ -95,11 +98,14 @@ final class LmStudioModelService
 
     /**
      * @return array{
-     *     message: string|null,
-     *     model: string|null,
-     *     status: string|null,
-     *     instance_id: string|null,
-     *     load_time_seconds: float|null
+     *     operation: array<string, mixed>|null,
+     *     result: array{
+     *         message: string|null,
+     *         model: string|null,
+     *         status: string|null,
+     *         instance_id: string|null,
+     *         load_time_seconds: float|null
+     *     }|null
      * }
      */
     public function unload(ExtensionSettingsRegistry $settings, string $instanceId): array
@@ -108,12 +114,110 @@ final class LmStudioModelService
     }
 
     /**
+     * Read the current state of one queued model operation through the agent.
+     *
+     * @return array{operation: array<string, mixed>}
+     */
+    public function operation(ExtensionSettingsRegistry $settings, string $operationId): array
+    {
+        $config = $settings->get('nulaunchpad');
+        $agentServiceId = $config->get('agent_lmstudio_service_id', '');
+
+        if (! is_string($agentServiceId) || $agentServiceId === '') {
+            throw new AgentException(
+                'agent_not_configured',
+                'Set agent_lmstudio_service_id to read model operations through the host agent.',
+                422,
+            );
+        }
+
+        $client = $this->agentClient($settings);
+        $host = $client->host();
+        $capabilities = $host['capabilities'] ?? null;
+
+        if (! is_array($capabilities) || ! in_array('models.control', $capabilities, true)) {
+            throw new AgentException(
+                'agent_outdated',
+                'The host agent does not support model load or unload requests yet. Update the agent to a build that advertises models.control, then retry.',
+                502,
+            );
+        }
+
+        $operation = $client->modelOperation($operationId);
+
+        if ($operation->serviceId !== $agentServiceId) {
+            throw new AgentException('operation_not_found', 'The requested operation was not found.', 404);
+        }
+
+        return ['operation' => $operation->toArray()];
+    }
+
+    /**
+     * Refuse a load that cannot fit in currently available host memory. A
+     * missing size, agent or metrics reading allows the load, because the
+     * control request reports those failures with better context.
+     */
+    public function memoryConflict(ExtensionSettingsRegistry $settings, string $model): ?string
+    {
+        $config = $settings->get('nulaunchpad');
+        $agentServiceId = $config->get('agent_lmstudio_service_id', '');
+
+        if (! is_string($agentServiceId) || $agentServiceId === '') {
+            return null;
+        }
+
+        try {
+            $client = $this->agentClient($settings);
+            $host = $client->host();
+            $capabilities = $host['capabilities'] ?? null;
+
+            if (! is_array($capabilities)
+                || ! in_array('models.control', $capabilities, true)
+                || ! in_array('metrics.host', $capabilities, true)) {
+                return null;
+            }
+
+            $inventory = $client->models($agentServiceId);
+            $metrics = $client->hostMetrics();
+        } catch (AgentException) {
+            return null;
+        }
+
+        $size = null;
+        $entries = $inventory['models'] ?? [];
+        foreach (is_array($entries) ? $entries : [] as $entry) {
+            if (is_array($entry) && ($entry['id'] ?? null) === $model && is_numeric($entry['size_bytes'] ?? null)) {
+                $size = (int) $entry['size_bytes'];
+                break;
+            }
+        }
+
+        $available = $metrics['metrics']['memory']['available_bytes'] ?? null;
+        if ($size === null || $size <= 0 || ! is_numeric($available) || (int) $available < 0) {
+            return null;
+        }
+
+        if ($size <= (int) $available) {
+            return null;
+        }
+
+        return sprintf(
+            'That model needs %s but only %s is available on the host. Unload a model or free memory, then retry.',
+            $this->formatBytes($size),
+            $this->formatBytes((int) $available),
+        );
+    }
+
+    /**
      * @return array{
-     *     message: string|null,
-     *     model: string|null,
-     *     status: string|null,
-     *     instance_id: string|null,
-     *     load_time_seconds: float|null
+     *     operation: array<string, mixed>|null,
+     *     result: array{
+     *         message: string|null,
+     *         model: string|null,
+     *         status: string|null,
+     *         instance_id: string|null,
+     *         load_time_seconds: float|null
+     *     }|null
      * }
      */
     private function control(ExtensionSettingsRegistry $settings, string $action, string $identifier): array
@@ -178,21 +282,27 @@ final class LmStudioModelService
             ? (float) $decoded['load_time_seconds']
             : null;
 
-        return $this->controlResult(
-            null, $action === 'load' ? $identifier : ($instanceId ?? $identifier),
-            $status,
-            $instanceId ?? ($action === 'unload' ? $identifier : null),
-            $loadTime,
-        );
+        return [
+            'operation' => null,
+            'result' => $this->controlResult(
+                null, $action === 'load' ? $identifier : ($instanceId ?? $identifier),
+                $status,
+                $instanceId ?? ($action === 'unload' ? $identifier : null),
+                $loadTime,
+            ),
+        ];
     }
 
     /**
      * @return array{
-     *     message: string|null,
-     *     model: string|null,
-     *     status: string|null,
-     *     instance_id: string|null,
-     *     load_time_seconds: float|null
+     *     operation: array<string, mixed>|null,
+     *     result: array{
+     *         message: string|null,
+     *         model: string|null,
+     *         status: string|null,
+     *         instance_id: string|null,
+     *         load_time_seconds: float|null
+     *     }|null
      * }
      */
     private function agentControl(ExtensionSettingsRegistry $settings, string $serviceId, string $action, string $identifier): array
@@ -213,44 +323,40 @@ final class LmStudioModelService
         }
 
         try {
-            $payload = $action === 'load'
-                ? $client->loadModel($serviceId, $identifier)
-                : $client->unloadModel($serviceId, $identifier);
+            $operation = $client->startModelControl($serviceId, $action, $identifier);
         } catch (AgentException $exception) {
-            $message = $exception->errorCode === 'agent_forbidden'
-                ? 'The host agent service does not allow model load or unload requests. Add the load and unload actions to that service and restart the agent.'
-                : $this->agentFailure($exception);
+            if ($exception->errorCode === 'control_in_progress') {
+                // Keep the 409 so the Panel can show the conflict instead of
+                // reporting a generic completed request.
+                throw $exception;
+            }
+
+            $message = match ($exception->errorCode) {
+                'agent_forbidden' => 'The host agent service does not allow model load or unload requests. Add the load and unload actions to that service and restart the agent.',
+                default => $this->agentFailure($exception),
+            };
 
             return $this->failed($message);
         }
 
-        $status = $this->text($payload['status'] ?? null, 40)
-            ?? ($action === 'load' ? 'loaded' : 'unloaded');
-        $instanceId = $this->text($payload['instance_id'] ?? null, 200);
-        $loadTime = is_numeric($payload['load_time_seconds'] ?? null)
-            ? (float) $payload['load_time_seconds']
-            : null;
-
-        return $this->controlResult(
-            null, $this->text($payload['model'] ?? null, 200) ?? ($action === 'load' ? $identifier : $instanceId),
-            $status,
-            $instanceId,
-            $loadTime,
-        );
+        return ['operation' => $operation->toArray(), 'result' => null];
     }
 
     /**
      * @return array{
-     *     message: string|null,
-     *     model: string|null,
-     *     status: string|null,
-     *     instance_id: string|null,
-     *     load_time_seconds: float|null
+     *     operation: null,
+     *     result: array{
+     *         message: string|null,
+     *         model: string|null,
+     *         status: string|null,
+     *         instance_id: string|null,
+     *         load_time_seconds: float|null
+     *     }
      * }
      */
     private function failed(string $message): array
     {
-        return $this->controlResult($message, null, null, null, null);
+        return ['operation' => null, 'result' => $this->controlResult($message, null, null, null, null)];
     }
 
     /**
@@ -281,7 +387,7 @@ final class LmStudioModelService
     /**
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null}>
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>
      * }
      */
     private function agentInventory(ExtensionSettingsRegistry $settings, string $serviceId): array
@@ -334,7 +440,7 @@ final class LmStudioModelService
     {
         return match ($exception->errorCode) {
             'agent_disabled' => 'The host agent is disabled. Enable it in the extension settings to manage LM Studio models.',
-            'agent_configuration_invalid', 'invalid_response', 'upstream_error', 'upstream_timeout' => $exception->getMessage(),
+            'agent_configuration_invalid', 'invalid_response', 'upstream_error', 'upstream_timeout', 'control_in_progress', 'operation_in_progress', 'agent_outdated' => $exception->getMessage(),
             'agent_not_found', 'agent_forbidden' => 'The host agent has no service with the required actions. Check agent_lmstudio_service_id and the agent configuration.',
             'authentication_failed' => 'The host agent rejected the stored key.',
             default => 'The host agent could not complete the request.',
@@ -364,6 +470,9 @@ final class LmStudioModelService
                 'type' => $this->text($entry['type'] ?? null, 40) ?? 'unknown',
                 'state' => $this->text($entry['state'] ?? null, 40) ?? 'unknown',
                 'quantization' => $this->text($entry['quantization'] ?? null, 40),
+                'size_bytes' => is_numeric($entry['size_bytes'] ?? null) && (int) $entry['size_bytes'] > 0
+                    ? (int) $entry['size_bytes']
+                    : null,
             ];
 
             if (count($models) >= self::MAX_MODELS) {
@@ -385,11 +494,25 @@ final class LmStudioModelService
         return $value === '' ? null : mb_substr($value, 0, $limit);
     }
 
+    private function formatBytes(int $bytes): string
+    {
+        $units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+        $value = (float) $bytes;
+        $unit = 0;
+
+        while ($value >= 1024 && $unit < count($units) - 1) {
+            $value /= 1024;
+            $unit++;
+        }
+
+        return ($unit === 0 ? (string) (int) $value : number_format($value, 1)).' '.$units[$unit];
+    }
+
     /**
-     * @param list<array{id: string, type: string, state: string, quantization: string|null}> $models
+     * @param list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}> $models
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null}>
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>
      * }
      */
     private function result(?string $message, array $models): array

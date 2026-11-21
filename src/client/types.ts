@@ -221,6 +221,7 @@ export interface LmStudioModel {
     type: string;
     state: string;
     quantization: string | null;
+    size_bytes: number | null;
 }
 
 export interface LmStudioInventory {
@@ -236,6 +237,31 @@ export interface LmStudioModelControl {
     load_time_seconds: number | null;
 }
 
+export type LmStudioOperationState =
+    | 'queued'
+    | 'running'
+    | 'succeeded'
+    | 'failed'
+    | 'noop'
+    | 'unknown';
+
+export interface LmStudioOperation {
+    id: string;
+    service_id: string;
+    action: 'load' | 'unload';
+    state: LmStudioOperationState;
+    accepted_at: string;
+    started_at: string | null;
+    finished_at: string | null;
+    error_code: string | null;
+    message: string | null;
+}
+
+export interface LmStudioControlResponse {
+    operation: LmStudioOperation | null;
+    result: LmStudioModelControl | null;
+}
+
 export interface HostMetrics {
     cpu: {
         usage_percent: number | null;
@@ -243,9 +269,9 @@ export interface HostMetrics {
     };
     memory: {
         total_bytes: number | null;
-        used_bytes: number | null;
-        used_percent: number | null;
+        available_bytes: number | null;
         swap_used_bytes: number | null;
+        pressure?: 'normal' | 'warning' | 'critical' | null;
     };
     gpu: {
         model?: string;

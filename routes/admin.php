@@ -20,6 +20,7 @@ Route::get('/services/{service}/model-map', LiteLlmModelMapController::class);
 Route::get('/services/{service}/lmstudio-models', LmStudioModelsController::class);
 Route::post('/services/{service}/lmstudio-models/load', [LmStudioModelControlController::class, 'load']);
 Route::post('/services/{service}/lmstudio-models/unload', [LmStudioModelControlController::class, 'unload']);
+Route::get('/services/{service}/lmstudio-models/operations/{operation}', [LmStudioModelControlController::class, 'operation']);
 Route::get('/services/{service}/keys', [LiteLlmKeyController::class, 'index']);
 Route::post('/services/{service}/keys', [LiteLlmKeyController::class, 'store']);
 Route::delete('/services/{service}/keys/{alias}', [LiteLlmKeyController::class, 'destroy']);

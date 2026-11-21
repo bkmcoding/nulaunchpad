@@ -1,18 +1,45 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, httpErrorToHuman, toast } from '@pterodactyl/sdk';
 import {
+    getAgentMetrics,
     getAdminLiteLlmModelMap,
+    getAdminLmStudioOperation,
     getAdminLmStudioModels,
     loadAdminLmStudioModel,
     unloadAdminLmStudioModel,
 } from '../../api';
 import { lmStudioRoutingCoverage } from '../../logic';
-import type { LmStudioRoutingCoverage, Tone } from '../../types';
+import type {
+    LmStudioOperation,
+    LmStudioOperationState,
+    LmStudioRoutingCoverage,
+    Tone,
+} from '../../types';
 import { ServiceSection } from './ServicePrimitives';
 
-export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
+type TrackedOperation = { id: string; action: 'load' | 'unload'; model: string };
+
+function isTerminalOperation(state: LmStudioOperationState): boolean {
+    return state === 'succeeded' || state === 'failed' || state === 'noop' || state === 'unknown';
+}
+
+function formatBytes(value: number): string {
+    const gibibytes = value / (1024 ** 3);
+
+    return `${gibibytes >= 10 ? gibibytes.toFixed(1) : gibibytes.toFixed(2)} GiB`;
+}
+
+export function LmStudioModelsSection({
+    serviceId,
+    pollIntervalMs = 2_000,
+}: {
+    serviceId: number;
+    pollIntervalMs?: number;
+}) {
     const queryClient = useQueryClient();
+    const [tracked, setTracked] = useState<TrackedOperation | null>(null);
+    const [conflict, setConflict] = useState<string | null>(null);
     const inventoryQuery = useQuery({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
         queryFn: () => getAdminLmStudioModels(serviceId),
@@ -25,34 +52,119 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
         staleTime: 60_000,
         retry: false,
     });
+    const metricsQuery = useQuery({
+        queryKey: ['nulaunchpad', 'host-metrics'],
+        queryFn: getAgentMetrics,
+        refetchInterval: 15_000,
+        staleTime: 5_000,
+        retry: false,
+    });
+    const availableBytes = metricsQuery.data?.metrics.memory.available_bytes ?? null;
     const refreshInventory = () => queryClient.invalidateQueries({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
     });
+    const finish = (operation: LmStudioOperation, action: 'load' | 'unload', model: string) => {
+        setTracked(null);
+
+        if (operation.state === 'succeeded' || operation.state === 'noop') {
+            toast.success(`${model} is ${action === 'load' ? 'loaded' : 'unloaded'}.`);
+        } else {
+            toast.error(operation.message || `${action === 'load' ? 'Load' : 'Unload'} failed.`);
+        }
+
+        void refreshInventory();
+    };
     const load = useMutation({
         mutationFn: (model: string) => loadAdminLmStudioModel(serviceId, model),
-        onSuccess: (result, model) => {
-            if (result.message) {
-                toast.error(result.message);
+        onMutate: () => setConflict(null),
+        onSuccess: (response, model) => {
+            if (response.operation) {
+                if (isTerminalOperation(response.operation.state)) {
+                    finish(response.operation, 'load', model);
+                } else {
+                    setTracked({ id: response.operation.id, action: 'load', model });
+                }
+
+                return;
+            }
+
+            if (response.result?.message) {
+                toast.error(response.result.message);
             } else {
                 toast.success(`${model} is loaded.`);
             }
             void refreshInventory();
         },
-        onError: (error) => toast.error(httpErrorToHuman(error)),
+        onError: (error) => {
+            const message = httpErrorToHuman(error);
+            setConflict(message);
+            toast.error(message);
+        },
     });
     const unload = useMutation({
         mutationFn: (instanceId: string) => unloadAdminLmStudioModel(serviceId, instanceId),
-        onSuccess: (result, instanceId) => {
-            if (result.message) {
-                toast.error(result.message);
+        onMutate: () => setConflict(null),
+        onSuccess: (response, instanceId) => {
+            if (response.operation) {
+                if (isTerminalOperation(response.operation.state)) {
+                    finish(response.operation, 'unload', instanceId);
+                } else {
+                    setTracked({ id: response.operation.id, action: 'unload', model: instanceId });
+                }
+
+                return;
+            }
+
+            if (response.result?.message) {
+                toast.error(response.result.message);
             } else {
                 toast.success(`${instanceId} is unloaded.`);
             }
             void refreshInventory();
         },
-        onError: (error) => toast.error(httpErrorToHuman(error)),
+        onError: (error) => {
+            const message = httpErrorToHuman(error);
+            setConflict(message);
+            toast.error(message);
+        },
     });
-    const busy = load.isPending || unload.isPending;
+    const polling = useQuery({
+        queryKey: ['nulaunchpad', 'lmstudio-operation', serviceId, tracked?.id],
+        queryFn: () => getAdminLmStudioOperation(serviceId, tracked!.id),
+        enabled: tracked !== null,
+        refetchInterval: tracked ? pollIntervalMs : false,
+        staleTime: 0,
+        retry: false,
+    });
+
+    useEffect(() => {
+        if (!tracked || !polling.data || !isTerminalOperation(polling.data.state)) {
+            return;
+        }
+
+        finish(polling.data, tracked.action, tracked.model);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [polling.data]);
+
+    useEffect(() => {
+        if (!tracked || !polling.isError) {
+            return;
+        }
+
+        setTracked(null);
+        toast.error(httpErrorToHuman(polling.error));
+        void refreshInventory();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [polling.isError, polling.error]);
+
+    const busy = load.isPending || unload.isPending || tracked !== null;
+    const pendingMessage = load.isPending && load.variables
+        ? `Loading ${load.variables}…`
+        : unload.isPending && unload.variables
+            ? `Unloading ${unload.variables}…`
+            : tracked
+                ? `${tracked.action === 'load' ? 'Loading' : 'Unloading'} ${tracked.model}…`
+                : null;
     const inventoryModels = inventoryQuery.data?.models ?? [];
     const modelMapEntries = modelMapQuery.data?.models ?? [];
     const inventoryNote = inventoryQuery.isPending
@@ -81,6 +193,33 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
                     Downloaded models and whether LM Studio has them in memory. Loading a model
                     needs LM Studio 0.4.0 or newer.
                 </p>
+                {conflict ? (
+                    <div
+                        role="status"
+                        className="nlp:mt-3 nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3"
+                    >
+                        <Badge tone="warning" variant="soft">Control in progress</Badge>
+                        <span className="nlp:min-w-0 nlp:flex-1 nlp:text-sm nlp:text-muted-foreground">
+                            {conflict}
+                        </span>
+                        <Button
+                            isSecondary
+                            size="xsmall"
+                            type="button"
+                            onClick={() => {
+                                setConflict(null);
+                                void refreshInventory();
+                            }}
+                        >
+                            Refresh
+                        </Button>
+                    </div>
+                ) : null}
+                {pendingMessage ? (
+                    <p role="status" aria-live="polite" className="nlp:mt-3 nlp:text-sm nlp:text-muted-foreground">
+                        {pendingMessage} This can take a minute or more, and the list refreshes when it finishes.
+                    </p>
+                ) : null}
                 {inventoryNote ? (
                     <p role="status" className="nlp:mt-3 nlp:text-sm nlp:text-muted-foreground">
                         {inventoryNote}
@@ -101,6 +240,16 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
                             <tbody className="nlp:divide-y nlp:divide-border">
                                 {inventoryModels.map((model) => {
                                     const loaded = model.state.toLowerCase() === 'loaded';
+                                    const isRowLoading = (load.isPending && load.variables === model.id)
+                                        || (tracked?.action === 'load' && tracked.model === model.id);
+                                    const isRowUnloading = (unload.isPending && unload.variables === model.id)
+                                        || (tracked?.action === 'unload' && tracked.model === model.id);
+                                    const sizeBytes = typeof model.size_bytes === 'number' && model.size_bytes > 0
+                                        ? model.size_bytes
+                                        : null;
+                                    const fits = sizeBytes === null || availableBytes === null
+                                        ? null
+                                        : sizeBytes <= availableBytes;
 
                                     return (
                                         <tr key={model.id}>
@@ -115,6 +264,14 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
                                             <td className="nlp:px-3 nlp:py-2 nlp:align-top nlp:text-muted-foreground">
                                                 {model.type}
                                                 {model.quantization ? ` · ${model.quantization}` : ''}
+                                                {sizeBytes !== null ? ` · ${formatBytes(sizeBytes)}` : ''}
+                                                {fits === false ? (
+                                                    <div className="nlp:mt-1">
+                                                        <Badge tone="warning" variant="soft">
+                                                            Won&apos;t fit in available memory
+                                                        </Badge>
+                                                    </div>
+                                                ) : null}
                                             </td>
                                             <td className="nlp:px-3 nlp:py-2 nlp:text-right nlp:align-top">
                                                 {loaded ? (
@@ -123,20 +280,22 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
                                                         size="xsmall"
                                                         type="button"
                                                         aria-label={`Unload ${model.id}`}
+                                                        aria-busy={isRowUnloading || undefined}
                                                         disabled={busy}
                                                         onClick={() => unload.mutate(model.id)}
                                                     >
-                                                        Unload
+                                                        {isRowUnloading ? 'Unloading…' : 'Unload'}
                                                     </Button>
                                                 ) : (
                                                     <Button
                                                         size="xsmall"
                                                         type="button"
                                                         aria-label={`Load ${model.id}`}
-                                                        disabled={busy}
+                                                        aria-busy={isRowLoading || undefined}
+                                                        disabled={busy || fits === false}
                                                         onClick={() => load.mutate(model.id)}
                                                     >
-                                                        Load
+                                                        {isRowLoading ? 'Loading…' : 'Load'}
                                                     </Button>
                                                 )}
                                             </td>

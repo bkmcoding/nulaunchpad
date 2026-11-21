@@ -29,6 +29,7 @@ vi.mock('../src/client/api', () => ({
     getAdminLiteLlmKeys: vi.fn(),
     getAdminLiteLlmModelMap: vi.fn(),
     getAdminLmStudioModels: vi.fn(),
+    getAdminLmStudioOperation: vi.fn(),
     getAdminServices: vi.fn(),
     getAgentMetrics: vi.fn(),
     getAgentRuntime: vi.fn(),
@@ -83,9 +84,9 @@ beforeEach(() => {
             cpu: { usage_percent: 12, load_average: [1, 2, 3] },
             memory: {
                 total_bytes: 68719476736,
-                used_bytes: 34359738368,
-                used_percent: 50,
+                available_bytes: 34359738368,
                 swap_used_bytes: 0,
+                pressure: 'normal',
             },
             gpu: { model: 'Apple M1 Max', utilization_percent: 0, memory_used_bytes: 0 },
         },
@@ -135,7 +136,7 @@ beforeEach(() => {
     });
     vi.mocked(getAdminLmStudioModels).mockResolvedValue({
         message: null,
-        models: [{ id: 'qwen/qwen3.8-27b', type: 'llm', state: 'loaded', quantization: 'Q4_K_M' }],
+        models: [{ id: 'qwen/qwen3.8-27b', type: 'llm', state: 'loaded', quantization: 'Q4_K_M', size_bytes: null }],
     });
     vi.mocked(getAdminLiteLlmKeys).mockResolvedValue({
         keys: [],

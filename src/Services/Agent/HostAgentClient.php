@@ -9,6 +9,7 @@ final class HostAgentClient implements AgentInventoryClient
     private const UUID_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/';
     private const SERVICE_PATTERN = '/^[a-z0-9][a-z0-9-]{0,63}$/';
     private const OPERATION_PATTERN = '/^op_[A-Za-z0-9_-]{20,64}$/';
+    private const MODEL_CONTROL_TIMEOUT_MS = 15_000;
 
     public function __construct(
         private readonly HostAgentConfig $config,
@@ -66,22 +67,71 @@ final class HostAgentClient implements AgentInventoryClient
     }
 
     /**
-     * Ask the agent to load one LM Studio model into memory. The identifier
-     * travels in the signed JSON body, never in the URL.
-     *
-     * @return array<string, mixed>
+     * Ask the agent to queue one LM Studio load or unload. The agent answers
+     * with an operation immediately and runs the control call in the
+     * background, so this request never waits for a model load.
      */
-    public function loadModel(string $serviceId, string $model): array
+    public function startModelControl(string $serviceId, string $action, string $identifier): AgentOperation
     {
-        return $this->modelControl($serviceId, 'load', ['model' => $this->identifier($model)]);
+        if (! in_array($action, ['load', 'unload'], true)) {
+            throw new AgentException('invalid_action', 'Only load and unload are supported.', 422);
+        }
+
+        $this->assertServiceId($serviceId);
+        $payload = $action === 'load'
+            ? ['model' => $this->identifier($identifier)]
+            : ['instance_id' => $this->identifier($identifier)];
+        $requestId = HostAgentSigner::requestId();
+
+        $response = $this->request(
+            'POST',
+            '/v1/services/' . $serviceId . '/models/' . $action,
+            $requestId,
+            $requestId,
+            true,
+            json_encode($payload, JSON_THROW_ON_ERROR),
+            self::MODEL_CONTROL_TIMEOUT_MS,
+        );
+
+        if (! is_array($response['operation'] ?? null)) {
+            throw new AgentException(
+                'agent_outdated',
+                'The host agent does not support asynchronous model operations yet. Update the agent to 0.5.0 or newer, then retry.',
+                502,
+                true,
+            );
+        }
+
+        try {
+            $operation = AgentOperation::fromPayload($response['operation']);
+        } catch (AgentException $exception) {
+            // A 2xx answer means the operation may already be queued even when
+            // its payload is unusable.
+            throw new AgentException(
+                $exception->errorCode,
+                $exception->getMessage(),
+                502,
+                true,
+                $exception,
+                $exception->agentCode,
+            );
+        }
+        if ($operation->serviceId !== $serviceId || $operation->action !== $action) {
+            throw new AgentException('invalid_response', 'The host agent returned an operation for another request.', 502, true);
+        }
+
+        return $operation;
     }
 
-    /**
-     * @return array<string, mixed>
-     */
-    public function unloadModel(string $serviceId, string $instanceId): array
+    public function modelOperation(string $operationId): AgentOperation
     {
-        return $this->modelControl($serviceId, 'unload', ['instance_id' => $this->identifier($instanceId)]);
+        if (! preg_match(self::OPERATION_PATTERN, $operationId)) {
+            throw new AgentException('invalid_operation_id', 'The host agent operation ID is invalid.', 422);
+        }
+
+        $response = $this->request('GET', '/v1/operations/' . $operationId);
+
+        return AgentOperation::fromPayload($response['operation'] ?? []);
     }
 
     public function start(string $serviceId, string $idempotencyKey, string $requestId): AgentOperation
@@ -106,27 +156,6 @@ final class HostAgentClient implements AgentInventoryClient
         $response = $this->request('GET', '/v1/operations/' . $operationId, '', $requestId, false);
 
         return AgentOperation::fromPayload($response['operation'] ?? []);
-    }
-
-    /**
-     * @param array<string, string> $payload
-     * @return array<string, mixed>
-     */
-    private function modelControl(string $serviceId, string $action, array $payload): array
-    {
-        $this->assertServiceId($serviceId);
-
-        $body = json_encode($payload, JSON_THROW_ON_ERROR);
-
-        return $this->request(
-            'POST',
-            '/v1/services/' . $serviceId . '/models/' . $action,
-            HostAgentSigner::requestId(),
-            null,
-            true,
-            $body,
-            $this->config->modelLoadTimeoutMs,
-        );
     }
 
     private function identifier(string $value): string
@@ -328,7 +357,8 @@ final class HostAgentClient implements AgentInventoryClient
             $response->status === 403 => 'agent_forbidden',
             $response->status === 404 => 'agent_not_found',
             $response->status === 409 => match ($agentCode) {
-                'operation_in_progress' => 'operation_in_progress',
+                // Older agents used operation_in_progress for the same lock.
+                'control_in_progress', 'operation_in_progress' => 'control_in_progress',
                 'idempotency_conflict' => 'idempotency_conflict',
                 default => 'state_conflict',
             },
@@ -340,7 +370,7 @@ final class HostAgentClient implements AgentInventoryClient
         };
         $message = match ($errorCode) {
             'upstream_error', 'upstream_timeout' => $agentMessage ?? 'The host agent could not complete the request.',
-            'operation_in_progress' => 'The host agent already has an operation in progress for this service.',
+            'control_in_progress' => 'Another administrator is already running a control action for this service. Wait for it to finish, then retry.',
             'idempotency_conflict' => 'The host agent rejected the idempotency key.',
             'state_conflict' => 'The host agent refused the action because the service state changed.',
             'rate_limited' => 'The host agent is rate limiting requests.',

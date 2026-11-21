@@ -30,14 +30,17 @@ type Model struct {
 	Type         string  `json:"type"`
 	State        string  `json:"state"`
 	Quantization *string `json:"quantization"`
+	SizeBytes    *int64  `json:"size_bytes,omitempty"`
 }
 
 type Source struct {
-	Client *http.Client
+	Client   *http.Client
+	Commands CommandRunner
+	LMSPath  string
 }
 
 func NewSource() Source {
-	return Source{Client: health.NewHTTPClient()}
+	return Source{Client: health.NewHTTPClient(), Commands: ExecRunner{}}
 }
 
 // Fetch reads the configured /api/v0/models endpoint once. A non-empty message

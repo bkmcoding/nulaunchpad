@@ -19,8 +19,9 @@ import type {
     LiteLlmDetailsResponse,
     LiteLlmKeysResponse,
     LiteLlmModelMap,
+    LmStudioControlResponse,
     LmStudioInventory,
-    LmStudioModelControl,
+    LmStudioOperation,
     ServerListResponse,
 } from './types';
 
@@ -169,8 +170,8 @@ export async function getAdminLmStudioModels(serviceId: number): Promise<LmStudi
 export async function loadAdminLmStudioModel(
     serviceId: number,
     model: string
-): Promise<LmStudioModelControl> {
-    const { data } = await http.post<LmStudioModelControl>(
+): Promise<LmStudioControlResponse> {
+    const { data } = await http.post<LmStudioControlResponse>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/load`,
         { model }
     );
@@ -181,13 +182,24 @@ export async function loadAdminLmStudioModel(
 export async function unloadAdminLmStudioModel(
     serviceId: number,
     instanceId: string
-): Promise<LmStudioModelControl> {
-    const { data } = await http.post<LmStudioModelControl>(
+): Promise<LmStudioControlResponse> {
+    const { data } = await http.post<LmStudioControlResponse>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/unload`,
         { instance_id: instanceId }
     );
 
     return data;
+}
+
+export async function getAdminLmStudioOperation(
+    serviceId: number,
+    operationId: string
+): Promise<LmStudioOperation> {
+    const { data } = await http.get<{ operation: LmStudioOperation }>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/operations/${operationId}`
+    );
+
+    return data.operation;
 }
 
 export async function getAgentMetrics(): Promise<HostMetricsResponse> {

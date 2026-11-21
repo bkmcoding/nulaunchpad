@@ -48,10 +48,10 @@ export function HostMetricsSection() {
                         />
                         <MetricCard
                             label="Memory"
-                            value={formatPercent(metrics.memory.used_percent)}
-                            percent={metrics.memory.used_percent}
+                            value={pressureLabel(metrics.memory.pressure)}
+                            percent={null}
                             detail={[
-                                `${formatBytes(metrics.memory.used_bytes)} of ${formatBytes(metrics.memory.total_bytes)} used`,
+                                `${formatBytes(metrics.memory.available_bytes)} available of ${formatBytes(metrics.memory.total_bytes)}`,
                                 metrics.memory.swap_used_bytes !== null
                                     ? `swap ${formatBytes(metrics.memory.swap_used_bytes)}`
                                     : null,
@@ -95,15 +95,17 @@ function MetricCard({
                 </span>
                 <span className="nlp:text-lg nlp:font-semibold">{value}</span>
             </div>
-            <div
-                className="nlp:mt-2 nlp:h-1.5 nlp:w-full nlp:overflow-hidden nlp:rounded-full nlp:bg-muted"
-                role="presentation"
-            >
+            {percent !== null ? (
                 <div
-                    className="nlp:h-full nlp:rounded-full nlp:bg-primary"
-                    style={{ width: `${width}%` }}
-                />
-            </div>
+                    className="nlp:mt-2 nlp:h-1.5 nlp:w-full nlp:overflow-hidden nlp:rounded-full nlp:bg-muted"
+                    role="presentation"
+                >
+                    <div
+                        className="nlp:h-full nlp:rounded-full nlp:bg-primary"
+                        style={{ width: `${width}%` }}
+                    />
+                </div>
+            ) : null}
             <p className="nlp:mt-2 nlp:break-words nlp:text-xs nlp:text-muted-foreground">{detail}</p>
         </div>
     );
@@ -111,6 +113,19 @@ function MetricCard({
 
 function formatPercent(value: number | null): string {
     return value === null || !Number.isFinite(value) ? '—' : `${value.toFixed(1)}%`;
+}
+
+function pressureLabel(pressure?: 'normal' | 'warning' | 'critical' | null): string {
+    switch (pressure) {
+        case 'normal':
+            return 'Normal';
+        case 'warning':
+            return 'Warning';
+        case 'critical':
+            return 'Critical';
+        default:
+            return '—';
+    }
 }
 
 function formatBytes(value: number | null): string {

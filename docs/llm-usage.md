@@ -187,16 +187,23 @@ buttons use LM Studio 0.4's `POST /api/v1/models/load` and
 when `agent_lmstudio_service_id` is set, so LM Studio can stay bound to
 `127.0.0.1`. The agent needs `actions = ["models", "load", "unload"]` on that
 entry and advertises `models.control`; an older agent or an older LM Studio
-build is reported in the UI instead of failing silently. A load holds the
-request until the model is in memory, bounded by `agent_model_load_timeout_ms`
-(180000 ms by default), so the first load of a large model can take a while.
-That wait only helps if the Panel's web server allows it: raise nginx
+build is reported in the UI instead of failing silently. Through the agent the
+load is asynchronous: the Panel gets an operation immediately, polls
+`GET /v1/operations/{id}` every two seconds, and refreshes the list when it
+finishes, so no proxy request waits for the model. Before queueing, it compares
+the model's size (from the LM Studio CLI index) with currently available host
+memory and refuses a load that cannot fit; the Models tab marks such rows
+**Won't fit in available memory**. `agent_model_load_timeout_ms`
+(180000 ms by default) bounds the agent's background load; keep the agent's
+`load_timeout_ms` a few seconds below it.
+
+Without an agent, the Panel calls LM Studio directly and holds the request open
+until the model is in memory. That path needs nginx
 `fastcgi_read_timeout`/`fastcgi_send_timeout` and PHP-FPM
-`request_terminate_timeout` above `agent_model_load_timeout_ms`, and keep the
-agent's `load_timeout_ms` a few seconds below it. Reverse proxies have their
-own limits, and Cloudflare cuts proxy reads at 100 s. If the request is cut
-early, the UI reports a failure, but LM Studio may still finish the load; the
-Models tab shows the real state after a refresh.
+`request_terminate_timeout` above `agent_model_load_timeout_ms`, because reverse
+proxies have their own limits (Cloudflare cuts proxy reads at 100 s). If a
+direct request is cut early, the UI reports a failure, but LM Studio may still
+finish the load; the Models tab shows the real state after a refresh.
 
 The same commands remain the way to load outside the Panel:
 

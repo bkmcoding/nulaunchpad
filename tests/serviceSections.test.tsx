@@ -26,6 +26,7 @@ import {
     getAdminLiteLlmKeys,
     getAdminLiteLlmModelMap,
     getAdminLmStudioModels,
+    getAdminLmStudioOperation,
     getAgentMetrics,
     loadAdminLmStudioModel,
     revokeAdminAccessKey,
@@ -42,6 +43,7 @@ vi.mock('../src/client/api', async (importOriginal) => {
         getAdminLiteLlmKeys: vi.fn(),
         getAdminLiteLlmModelMap: vi.fn(),
         getAdminLmStudioModels: vi.fn(),
+        getAdminLmStudioOperation: vi.fn(),
         createAdminLiteLlmKey: vi.fn(),
         revokeAdminLiteLlmKey: vi.fn(),
         getAdminAccessKeys: vi.fn(),
@@ -155,6 +157,20 @@ function renderSection(element: ReactElement) {
     );
 }
 
+function operation(action: 'load' | 'unload', state: 'running' | 'succeeded' = 'succeeded') {
+    return {
+        id: 'op_' + 'a'.repeat(32),
+        service_id: 'lmstudio-inventory',
+        action,
+        state,
+        accepted_at: '2026-11-21T01:00:00Z',
+        started_at: '2026-11-21T01:00:00Z',
+        finished_at: state === 'running' ? null : '2026-11-21T01:00:04Z',
+        error_code: null,
+        message: null,
+    };
+}
+
 beforeEach(() => {
     vi.mocked(getAdminLiteLlmKeys).mockResolvedValue({
         keys: [],
@@ -163,27 +179,22 @@ beforeEach(() => {
     vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({ message: null, models: [] });
     vi.mocked(getAdminLmStudioModels).mockResolvedValue({ message: null, models: [] });
     vi.mocked(loadAdminLmStudioModel).mockResolvedValue({
-        message: null,
-        model: 'local-llm',
-        status: 'loaded',
-        instance_id: 'local-llm',
-        load_time_seconds: 4.2,
+        operation: operation('load'),
+        result: null,
     });
     vi.mocked(unloadAdminLmStudioModel).mockResolvedValue({
-        message: null,
-        model: 'local-llm',
-        status: 'unloaded',
-        instance_id: 'local-llm',
-        load_time_seconds: null,
+        operation: operation('unload'),
+        result: null,
     });
+    vi.mocked(getAdminLmStudioOperation).mockResolvedValue(operation('load'));
     vi.mocked(getAgentMetrics).mockResolvedValue({
         metrics: {
             cpu: { usage_percent: 22, load_average: [3.15, 4.6, 3.8] },
             memory: {
                 total_bytes: 68719476736,
-                used_bytes: 34359738368,
-                used_percent: 50,
+                available_bytes: 34359738368,
                 swap_used_bytes: 2147483648,
+                pressure: 'normal',
             },
             gpu: {
                 model: 'Apple M1 Max',
@@ -452,7 +463,7 @@ describe('service page sections', () => {
     it('waits for the model map before rendering routing coverage', async () => {
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
             message: null,
-            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4' }],
+            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null }],
         });
         vi.mocked(getAdminLiteLlmModelMap).mockReturnValue(
             new Promise<Awaited<ReturnType<typeof getAdminLiteLlmModelMap>>>(() => {})
@@ -469,7 +480,7 @@ describe('service page sections', () => {
     it('explains when the model map fails instead of hiding routing coverage', async () => {
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
             message: null,
-            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4' }],
+            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null }],
         });
         vi.mocked(getAdminLiteLlmModelMap).mockRejectedValue(new Error('Model map unavailable'));
 
@@ -486,7 +497,7 @@ describe('service page sections', () => {
         const user = userEvent.setup();
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
             message: null,
-            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4' }],
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null }],
         });
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
@@ -501,11 +512,134 @@ describe('service page sections', () => {
         });
     });
 
+    it('shows progress and blocks other controls while a load is running', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+                { id: 'local-tts', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+        let finish: ((result: Awaited<ReturnType<typeof loadAdminLmStudioModel>>) => void) | undefined;
+        vi.mocked(loadAdminLmStudioModel).mockImplementation(() => new Promise((resolve) => {
+            finish = resolve;
+        }));
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        expect(await screen.findByRole('button', { name: 'Load local-llm' })).toHaveTextContent('Loading…');
+        expect(screen.getByRole('status')).toHaveTextContent('Loading local-llm');
+        expect(screen.getByRole('button', { name: 'Unload local-tts' })).toBeDisabled();
+
+        finish?.({
+            operation: operation('load'),
+            result: null,
+        });
+
+        await waitFor(() => {
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        });
+    });
+
+    it('shows progress while an unload is running', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+                { id: 'local-tts', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+        let finish: ((result: Awaited<ReturnType<typeof unloadAdminLmStudioModel>>) => void) | undefined;
+        vi.mocked(unloadAdminLmStudioModel).mockImplementation(() => new Promise((resolve) => {
+            finish = resolve;
+        }));
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Unload local-llm' }));
+
+        expect(await screen.findByRole('button', { name: 'Unload local-llm' })).toHaveTextContent('Unloading…');
+        expect(screen.getByRole('status')).toHaveTextContent('Unloading local-llm');
+        expect(screen.getByRole('button', { name: 'Load local-tts' })).toBeDisabled();
+
+        finish?.({
+            operation: operation('unload'),
+            result: null,
+        });
+
+        await waitFor(() => {
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        });
+    });
+
+    it('shows a control-in-progress conflict from another administrator', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null }],
+        });
+        vi.mocked(loadAdminLmStudioModel).mockRejectedValue(
+            new Error('Another administrator is already loading or unloading a model on this host. Wait for it to finish, then retry.'),
+        );
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        expect(await screen.findByText('Control in progress')).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Another administrator is already loading');
+        expect(screen.getByText('Not loaded')).toBeInTheDocument();
+    });
+
+    it('polls the agent operation until the model load finishes', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: 42949672960 }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText("Won't fit in available memory")).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Load local-llm' })).toBeDisabled();
+    });
+
+    it('polls the agent operation until the model load finishes', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null }],
+        });
+        vi.mocked(loadAdminLmStudioModel).mockResolvedValue({
+            operation: operation('load', 'running'),
+            result: null,
+        });
+        vi.mocked(getAdminLmStudioOperation)
+            .mockResolvedValueOnce(operation('load', 'running'))
+            .mockResolvedValue(operation('load'));
+
+        renderSection(<LmStudioModelsSection serviceId={2} pollIntervalMs={10} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        expect(await screen.findByText(/Loading local-llm/)).toBeInTheDocument();
+        await waitFor(() => {
+            expect(getAdminLmStudioOperation).toHaveBeenCalledWith(2, operation('load').id);
+        });
+        await waitFor(() => {
+            expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        }, { timeout: 2_000 });
+    });
+
     it('unloads a loaded model from the inventory table', async () => {
         const user = userEvent.setup();
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
             message: null,
-            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4' }],
+            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null }],
         });
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
@@ -520,14 +654,17 @@ describe('service page sections', () => {
     it('surfaces a load failure without claiming the model is in memory', async () => {
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
             message: null,
-            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: null }],
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: null, size_bytes: null }],
         });
         vi.mocked(loadAdminLmStudioModel).mockResolvedValue({
-            message: 'LM Studio does not support model load or unload requests. Update LM Studio to 0.4.0 or newer.',
-            model: null,
-            status: null,
-            instance_id: null,
-            load_time_seconds: null,
+            operation: null,
+            result: {
+                message: 'LM Studio does not support model load or unload requests. Update LM Studio to 0.4.0 or newer.',
+                model: null,
+                status: null,
+                instance_id: null,
+                load_time_seconds: null,
+            },
         });
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
@@ -545,10 +682,10 @@ describe('service page sections', () => {
         renderSection(<HostMetricsSection />);
 
         expect(await screen.findByText('22.0%')).toBeInTheDocument();
-        expect(screen.getByText('50.0%')).toBeInTheDocument();
+        expect(screen.getByText('Normal')).toBeInTheDocument();
         expect(screen.getByText('18.0%')).toBeInTheDocument();
         expect(screen.getByText(/Load average 3.15 \/ 4.60 \/ 3.80/)).toBeInTheDocument();
-        expect(screen.getByText(/32.0 GiB of 64.0 GiB used/)).toBeInTheDocument();
+        expect(screen.getByText(/32.0 GiB available of 64.0 GiB/)).toBeInTheDocument();
         expect(screen.getByText(/1.00 GiB GPU memory/)).toBeInTheDocument();
         expect(screen.getByText(/Apple M1 Max/)).toBeInTheDocument();
     });

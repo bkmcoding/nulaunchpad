@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	APIVersion            = "1.2"
-	AgentVersion          = "0.4.0"
+	APIVersion            = "1.3"
+	AgentVersion          = "0.5.0"
 	SigningRevision       = 2
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second
@@ -279,6 +279,13 @@ func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID 
 	if models == nil {
 		models = []inventory.Model{}
 	}
+	sizes := s.Inventory.ModelSizes(context.Background())
+	for index := range models {
+		if size, ok := sizes[models[index].ID]; ok {
+			value := size
+			models[index].SizeBytes = &value
+		}
+	}
 
 	var messagePtr *string
 	result := "ok"
@@ -304,7 +311,9 @@ func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID 
 
 // modelControl loads or unloads one LM Studio model through the configured
 // http service. The identifier arrives in a JSON body and is posted to LM
-// Studio's fixed v1 paths, so the agent never becomes a general proxy.
+// Studio's fixed v1 paths, so the agent never becomes a general proxy. The
+// operation is queued and the load runs in the background, so a slow load never
+// holds a Panel request open behind its proxy timeout.
 func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified auth.Context, serviceID, action string, body []byte) {
 	service, ok := s.service(serviceID)
 	if !ok {
@@ -312,7 +321,7 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 		return
 	}
 
-	if !service.HasAction(action) || service.Models == nil {
+	if !service.HasAction(action) || service.Models == nil || service.Kind != "http" {
 		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model load or unload requests.")
 		return
 	}
@@ -335,50 +344,96 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 		return
 	}
 
-	timeout := time.Duration(service.Models.EffectiveLoadTimeoutMS())*time.Millisecond + 5*time.Second
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
-
-	// Loading a large model outlives the server's normal write deadline.
-	// Extend it for this request only instead of relaxing it everywhere.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout))
-
-	var result inventory.ControlResult
-	var message string
-	if action == "load" {
-		result, message = s.Inventory.Load(ctx, *service.Models, identifier)
-	} else {
-		result, message = s.Inventory.Unload(ctx, *service.Models, identifier)
-	}
-
-	if message != "" {
-		status := http.StatusBadGateway
-		code := "upstream_error"
-		if ctx.Err() != nil {
-			status = http.StatusGatewayTimeout
-			code = "upstream_timeout"
-		}
-
-		s.Audit.Write("model_control", map[string]any{
-			"request_id": verified.RequestID,
-			"key_id":     verified.KeyID,
-			"service_id": service.ID,
-			"action":     action,
-			"result":     "error",
-			"error_code": code,
-		})
-		s.writeError(w, verified.RequestID, status, code, message)
+	if s.Operations == nil {
+		s.writeError(w, verified.RequestID, http.StatusServiceUnavailable, "unavailable", "The operation store is unavailable.")
 		return
 	}
 
-	s.writeJSON(w, verified.RequestID, http.StatusOK, result)
+	idempotencyHash := operations.HashIdempotencyKey(verified.IdempotencyKey)
+	if existing, found, err := s.Operations.Lookup(verified.KeyID, idempotencyHash, serviceID, action); err != nil {
+		s.writeError(w, verified.RequestID, http.StatusConflict, "idempotency_conflict", "The idempotency key was used for another request.")
+		return
+	} else if found {
+		s.writeOperation(w, verified.RequestID, existing, operationStatus(existing))
+		return
+	}
+
+	operation, created, err := s.Operations.Claim(
+		verified.KeyID, idempotencyHash, serviceID, action,
+		verified.RequestID, remoteIP(r), s.now(),
+	)
+	if err != nil {
+		s.writeControlClaimError(w, verified.RequestID, err)
+		return
+	}
+	if !created {
+		s.writeOperation(w, verified.RequestID, operation, operationStatus(operation))
+		return
+	}
+
+	operation, _ = s.Operations.GetAny(operation.ID)
+	s.writeOperation(w, verified.RequestID, operation, http.StatusAccepted)
+
+	go s.executeModelControl(operation.ID, *service.Models, action, identifier)
+}
+
+// executeModelControl runs one queued LM Studio control action. The load
+// timeout belongs to this background context, not to the HTTP request that
+// accepted the operation.
+func (s *Server) executeModelControl(operationID string, target config.ModelsConfig, action, identifier string) {
+	operation, ok := s.Operations.GetAny(operationID)
+	if !ok || operation.State != operations.Queued {
+		return
+	}
+
+	if err := s.Operations.Start(operationID, s.now()); err != nil {
+		return
+	}
+
+	timeout := time.Duration(target.EffectiveLoadTimeoutMS())*time.Millisecond + 5*time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var message string
+	if action == "load" {
+		_, message = s.Inventory.Load(ctx, target, identifier)
+	} else {
+		_, message = s.Inventory.Unload(ctx, target, identifier)
+	}
+
+	if message != "" {
+		code := "upstream_error"
+		if ctx.Err() != nil {
+			code = "upstream_timeout"
+		}
+		s.finishModel(operation, operations.Failed, code, message)
+		return
+	}
+
+	s.finishModel(operation, operations.Succeeded, "", "")
+}
+
+func (s *Server) finishModel(operation operations.Operation, state operations.State, code, message string) {
+	var codePtr, messagePtr *string
+	if code != "" {
+		codePtr = &code
+	}
+	if message != "" {
+		messagePtr = &message
+	}
+
+	if err := s.Operations.Finish(operation.ID, state, codePtr, messagePtr, s.now()); err != nil {
+		return
+	}
 
 	s.Audit.Write("model_control", map[string]any{
-		"request_id": verified.RequestID,
-		"key_id":     verified.KeyID,
-		"service_id": service.ID,
-		"action":     action,
-		"result":     "ok",
+		"request_id":   operation.RequestID,
+		"key_id":       operation.KeyID,
+		"service_id":   operation.ServiceID,
+		"action":       operation.Action,
+		"result":       string(state),
+		"operation_id": operation.ID,
+		"error_code":   code,
 	})
 }
 
@@ -485,7 +540,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request, context auth.Co
 func (s *Server) writeControlClaimError(w http.ResponseWriter, requestID string, err error) {
 	switch {
 	case errors.Is(err, operations.ErrOperationInProgress):
-		s.writeError(w, requestID, http.StatusConflict, "operation_in_progress", "This service already has an operation in progress.")
+		s.writeError(w, requestID, http.StatusConflict, "control_in_progress", "Another control action for this service is already running. Wait for it to finish, then retry.")
 	case errors.Is(err, operations.ErrIdempotencyConflict):
 		s.writeError(w, requestID, http.StatusConflict, "idempotency_conflict", "The idempotency key was used for another request.")
 	default:
@@ -517,6 +572,13 @@ func (s *Server) execute(operationID string) {
 	service, ok := s.service(operation.ServiceID)
 	if !ok || !service.HasAction(operation.Action) {
 		s.finish(operation, operations.Failed, "target_unavailable", "The configured service is no longer available.")
+		return
+	}
+
+	if service.Kind != "launchd" {
+		// Model operations are resumed only by the request that accepted them;
+		// after a restart their identifier is gone and they cannot be replayed.
+		s.finish(operation, operations.Failed, "operation_interrupted", "The agent restarted before this operation completed.")
 		return
 	}
 

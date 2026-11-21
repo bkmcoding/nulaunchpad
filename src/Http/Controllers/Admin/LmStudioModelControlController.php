@@ -5,6 +5,7 @@ namespace NuLaunchpad\Http\Controllers\Admin;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use NuLaunchpad\Models\LaunchpadService;
+use NuLaunchpad\Services\Agent\AgentException;
 use NuLaunchpad\Services\LiteLlm\LmStudioModelService;
 use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
 
@@ -31,6 +32,37 @@ class LmStudioModelControlController
         return $this->respond($request, $service, $settings, 'unload');
     }
 
+    public function operation(
+        Request $request,
+        LaunchpadService $service,
+        ExtensionSettingsRegistry $settings,
+        string $operation,
+    ): JsonResponse {
+        $user = $request->user();
+
+        if (! $user?->root_admin) {
+            return $this->error('forbidden', 'Only a root administrator can read model operations.', 403);
+        }
+
+        if ($service->kind !== 'agent' || $service->agent_service_id !== 'litellm') {
+            return $this->error('not_litellm', 'This service is not mapped to the LiteLLM host agent service.', 404);
+        }
+
+        try {
+            return new JsonResponse(
+                $this->models->operation($settings, $operation),
+                200,
+                ['Cache-Control' => 'no-store, private'],
+            );
+        } catch (AgentException $exception) {
+            return $this->error(
+                $exception->errorCode,
+                $exception->getMessage(),
+                $exception->httpStatus ?? 502,
+            );
+        }
+    }
+
     private function respond(
         Request $request,
         LaunchpadService $service,
@@ -53,11 +85,30 @@ class LmStudioModelControlController
         ]);
         $identifier = (string) $validated[$field];
 
-        $result = $action === 'load'
-            ? $this->models->load($settings, $identifier)
-            : $this->models->unload($settings, $identifier);
+        if ($action === 'load') {
+            $conflict = $this->models->memoryConflict($settings, $identifier);
 
-        return new JsonResponse($result, 200, ['Cache-Control' => 'no-store, private']);
+            if ($conflict !== null) {
+                return $this->error('insufficient_memory', $conflict, 409);
+            }
+        }
+
+        try {
+            $result = $action === 'load'
+                ? $this->models->load($settings, $identifier)
+                : $this->models->unload($settings, $identifier);
+        } catch (AgentException $exception) {
+            return $this->error(
+                $exception->errorCode,
+                $exception->getMessage(),
+                $exception->httpStatus ?? 409,
+            );
+        }
+
+        $state = is_array($result['operation'] ?? null) ? ($result['operation']['state'] ?? null) : null;
+        $status = in_array($state, ['queued', 'running'], true) ? 202 : 200;
+
+        return new JsonResponse($result, $status, ['Cache-Control' => 'no-store, private']);
     }
 
     private function error(string $code, string $message, int $status): JsonResponse

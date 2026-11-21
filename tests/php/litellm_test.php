@@ -108,6 +108,7 @@ namespace {
     require __DIR__.'/../../src/Services/LiteLlm/LmStudioTransport.php';
     require __DIR__.'/../../src/Services/LiteLlm/CurlLiteLlmTransport.php';
     require __DIR__.'/../../src/Services/Agent/AgentException.php';
+    require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
     require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
     require __DIR__.'/../../src/Services/LiteLlm/HttpUrl.php';
     require __DIR__.'/../../src/Services/LiteLlm/LmStudioModelService.php';
@@ -123,6 +124,7 @@ namespace {
     use NuLaunchpad\Http\Controllers\Admin\LmStudioModelsController;
     use NuLaunchpad\Models\LaunchpadService;
     use NuLaunchpad\Services\Agent\AgentException;
+    use NuLaunchpad\Services\Agent\AgentOperation;
     use NuLaunchpad\Services\Agent\AgentInventoryClient;
     use NuLaunchpad\Services\ApiKeyVault;
     use NuLaunchpad\Services\LiteLlm\LiteLlmGatewayService;
@@ -252,39 +254,83 @@ namespace {
             return $this->modelsPayload;
         }
 
+        /** @var array<string, mixed> */
+        public array $metricsPayload = ['metrics' => ['memory' => ['available_bytes' => null]]];
+
+        public ?AgentException $metricsError = null;
+
+        public function hostMetrics(): array
+        {
+            if ($this->metricsError !== null) {
+                throw $this->metricsError;
+            }
+
+            return $this->metricsPayload;
+        }
+
         /** @var list<array{action: string, service: string, identifier: string}> */
         public array $controlCalls = [];
 
         /** @var array<string, mixed> */
         public array $controlPayload = [
-            'model' => 'local-llm',
-            'instance_id' => 'local-llm',
-            'status' => 'loaded',
-            'load_time_seconds' => 4.2,
+            'id' => 'op_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            'service_id' => 'lmstudio',
+            'action' => 'load',
+            'state' => 'queued',
+            'accepted_at' => '2026-11-21T01:00:00Z',
+            'started_at' => null,
+            'finished_at' => null,
+            'error_code' => null,
+            'message' => null,
         ];
 
         public ?AgentException $controlError = null;
 
-        public function loadModel(string $serviceId, string $model): array
+        public function startModelControl(string $serviceId, string $action, string $identifier): AgentOperation
         {
-            $this->controlCalls[] = ['action' => 'load', 'service' => $serviceId, 'identifier' => $model];
+            $this->controlCalls[] = ['action' => $action, 'service' => $serviceId, 'identifier' => $identifier];
 
             if ($this->controlError !== null) {
                 throw $this->controlError;
             }
 
-            return $this->controlPayload;
+            $payload = $this->controlPayload;
+            $payload['service_id'] = $serviceId;
+            $payload['action'] = $action;
+
+            return AgentOperation::fromPayload($payload);
         }
 
-        public function unloadModel(string $serviceId, string $instanceId): array
-        {
-            $this->controlCalls[] = ['action' => 'unload', 'service' => $serviceId, 'identifier' => $instanceId];
+        /** @var list<string> */
+        public array $operationCalls = [];
 
-            if ($this->controlError !== null) {
-                throw $this->controlError;
+        /** @var array<string, mixed> */
+        public array $operationPayload = [
+            'id' => 'op_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            'service_id' => 'lmstudio',
+            'action' => 'load',
+            'state' => 'succeeded',
+            'accepted_at' => '2026-11-21T01:00:00Z',
+            'started_at' => '2026-11-21T01:00:00Z',
+            'finished_at' => '2026-11-21T01:00:04Z',
+            'error_code' => null,
+            'message' => null,
+        ];
+
+        public ?AgentException $operationError = null;
+
+        public function modelOperation(string $operationId): AgentOperation
+        {
+            $this->operationCalls[] = $operationId;
+
+            if ($this->operationError !== null) {
+                throw $this->operationError;
             }
 
-            return $this->controlPayload;
+            $payload = $this->operationPayload;
+            $payload['id'] = $operationId;
+
+            return AgentOperation::fromPayload($payload);
         }
     }
 
@@ -1051,15 +1097,148 @@ PHP);
 
         $result = (new LmStudioModelService($http, $agent))->load(settings(), 'local-llm');
 
-        assertSame(null, $result['message']);
-        assertSame('local-llm', $result['model']);
-        assertSame('loaded', $result['status']);
-        assertSame('local-llm', $result['instance_id']);
+        assertSame(null, $result['result']);
+        assertSame('queued', $result['operation']['state']);
+        assertSame('load', $result['operation']['action']);
         assertSame(
             [['action' => 'load', 'service' => 'lmstudio', 'identifier' => 'local-llm']],
             $agent->controlCalls,
         );
         assertSame([], $http->controlCalls);
+    });
+
+    test('LM Studio operation status is read through the signed host agent', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control']];
+
+        $result = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->operation(
+            settings(),
+            'op_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        );
+
+        assertSame('succeeded', $result['operation']['state']);
+        assertSame(['op_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'], $agent->operationCalls);
+    });
+
+    test('LM Studio operation polling requires an agent service ID', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+        ];
+        $agent = new FakeAgentInventoryClient();
+
+        try {
+            (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->operation(
+                settings(),
+                'op_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            );
+            throw new RuntimeException('operation polling without an agent was accepted');
+        } catch (AgentException $exception) {
+            assertSame('agent_not_configured', $exception->errorCode);
+            assertSame([], $agent->operationCalls);
+        }
+    });
+
+    test('LM Studio refuses a load that does not fit in available memory', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 30028713676,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 10737418240]]];
+
+        $conflict = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->memoryConflict(
+            settings(),
+            'local-llm',
+        );
+
+        assertTrue(is_string($conflict), 'expected an insufficient-memory message');
+        assertTrue(str_contains($conflict, 'needs'), 'message should name the model size');
+        assertTrue(str_contains($conflict, 'available'), 'message should name available memory');
+    });
+
+    test('LM Studio allows a load that fits in available memory', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 10737418240,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 34359738368]]];
+
+        assertSame(null, (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->memoryConflict(
+            settings(),
+            'local-llm',
+        ));
+    });
+
+    test('LM Studio refuses an oversized model when availability reads zero', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 30028713676,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 0]]];
+
+        $conflict = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->memoryConflict(
+            settings(),
+            'local-llm',
+        );
+
+        assertTrue(is_string($conflict), 'zero availability must still refuse an oversized model');
+        assertTrue(str_contains($conflict, '0 B'), 'message should report zero available memory');
+    });
+
+    test('LM Studio keeps a concurrent control conflict as a conflict', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control']];
+        $agent->controlError = new AgentException(
+            'control_in_progress',
+            'Another administrator is already loading or unloading a model on this host.',
+            409,
+        );
+
+        try {
+            (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->load(settings(), 'local-llm');
+            throw new RuntimeException('a concurrent control conflict was accepted');
+        } catch (AgentException $exception) {
+            assertSame('control_in_progress', $exception->errorCode);
+            assertSame(409, $exception->httpStatus);
+        }
     });
 
     test('LM Studio model control requires the models.control agent capability', function (): void {
@@ -1071,7 +1250,7 @@ PHP);
 
         $result = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->unload(settings(), 'local-llm');
 
-        assertTrue(str_contains((string) $result['message'], 'models.control'), 'missing capability message');
+        assertTrue(str_contains((string) $result['result']['message'], 'models.control'), 'missing capability message');
         assertSame([], $agent->controlCalls);
     });
 
@@ -1085,8 +1264,9 @@ PHP);
 
         $result = (new LmStudioModelService($http))->unload(settings(), 'local-llm');
 
-        assertSame(null, $result['message']);
-        assertSame('unloaded', $result['status']);
+        assertSame(null, $result['operation']);
+        assertSame(null, $result['result']['message']);
+        assertSame('unloaded', $result['result']['status']);
         assertSame(
             [['action' => 'unload', 'base' => 'http://127.0.0.1:1234', 'identifier' => 'local-llm']],
             $http->controlCalls,
@@ -1121,8 +1301,8 @@ PHP);
 
         $result = (new LmStudioModelService($http))->load(settings(), 'local-llm');
 
-        assertSame(null, $result['model']);
-        assertTrue(str_contains((string) $result['message'], '0.4.0'), 'version guidance missing');
+        assertSame(null, $result['result']['model']);
+        assertTrue(str_contains((string) $result['result']['message'], '0.4.0'), 'version guidance missing');
     });
 
     test('LM Studio model control reports an unknown model without blaming the build', function (): void {
@@ -1139,9 +1319,9 @@ PHP);
 
         $result = (new LmStudioModelService($http))->load(settings(), 'definitely/not-a-model');
 
-        assertSame(null, $result['model']);
-        assertTrue(str_contains((string) $result['message'], 'could not find'), 'missing-model message missing');
-        assertTrue(! str_contains((string) $result['message'], '0.4.0'), 'version guidance shown for a known endpoint');
+        assertSame(null, $result['result']['model']);
+        assertTrue(str_contains((string) $result['result']['message'], 'could not find'), 'missing-model message missing');
+        assertTrue(! str_contains((string) $result['result']['message'], '0.4.0'), 'version guidance shown for a known endpoint');
     });
 
     test('LM Studio model control surfaces the agent upstream error', function (): void {
@@ -1158,9 +1338,10 @@ PHP);
 
         $result = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->load(settings(), 'missing/model');
 
-        assertSame(null, $result['model']);
-        assertSame(null, $result['status']);
-        assertSame('LM Studio could not find that downloaded model or loaded instance.', $result['message']);
+        assertSame(null, $result['operation']);
+        assertSame(null, $result['result']['model']);
+        assertSame(null, $result['result']['status']);
+        assertSame('LM Studio could not find that downloaded model or loaded instance.', $result['result']['message']);
     });
 
     test('LM Studio inventory maps host agent failures to actionable messages', function (): void {
@@ -1224,12 +1405,14 @@ PHP);
                 'type' => 'vlm',
                 'state' => 'not-loaded',
                 'quantization' => '8bit',
+                'size_bytes' => null,
             ],
             [
                 'id' => 'text-embedding-nomic-embed-text-v1.5',
                 'type' => 'embeddings',
                 'state' => 'loaded',
                 'quantization' => 'Q4_K_M',
+                'size_bytes' => null,
             ],
         ], $inventory['models']);
         assertSame(['http://host.docker.internal:1234'], $transport->inventoryCalls);

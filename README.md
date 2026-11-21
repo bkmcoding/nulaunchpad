@@ -81,14 +81,25 @@ The LiteLLM gateway section is available only in the root-admin service workspac
 - When a base URL and stored key are present, opening the Gateway tab performs one authenticated read-only request. The **Refresh** action in the section header repeats that same request without leaving the page, so readiness and model aliases can be rechecked on demand. A failed recheck keeps the previous result visible alongside the failure and its original check time. Responses are private and `no-store`; no model data or key is cached server-side.
 - The base URL must be an HTTP(S) origin with no path, credentials, query, or fragment. The resolved address is pinned for the request; unspecified, link-local, multicast, and broadcast addresses are rejected. Private/LAN targets are allowed because the default local LiteLLM listener is private, but the setting is administrator-controlled.
 - The default base `http://host.docker.internal:4000` is reachable from the local nuframe Panel container. A remote Panel must use an origin it can actually reach. The default Admin UI link `http://127.0.0.1:4000/ui` is opened by the administrator's browser, not by the Panel.
-- The LM Studio model inventory is read server-side. When `agent_lmstudio_service_id` is set the Panel calls the signed host agent, whose `models` action reads only the configured `/api/v0/models` path; otherwise the Panel calls `lmstudio_base_url` directly. The agent sends no credential, so LM Studio's server must stay unauthenticated. Only `id`, `type`, `state`, and `quantization` reach the browser. The Models tab also cross-checks the inventory against LiteLLM's alias-to-upstream map, separating downloaded-and-routed models from downloaded models with no route and routes whose upstream model is not downloaded. Downloaded embedding models without a route are listed in the inventory but excluded from the gap count, since they are often used directly by local apps. Routes to other providers, such as TTS or cloud models, appear as informational entries rather than missing local files. Each inventory row also has a **Load** or **Unload** button. These call LM Studio 0.4's `POST /api/v1/models/load` and `/unload` endpoints, through the signed agent when `agent_lmstudio_service_id` is set, and refuse with a clear message on an older LM Studio build. A load blocks until the model is in memory, bounded by `agent_model_load_timeout_ms`, so the inventory is refreshed afterwards rather than guessing the new state. The Overview tab of an agent service also polls a **Host metrics** section: CPU usage and load average, memory use and swap, and GPU utilization from `ioreg`. It needs no root privileges, and values the agent could not read stay blank instead of showing zero.
+- The LM Studio model inventory is read server-side. When `agent_lmstudio_service_id` is set the Panel calls the signed host agent, whose `models` action reads only the configured `/api/v0/models` path; otherwise the Panel calls `lmstudio_base_url` directly. The agent sends no credential, so LM Studio's server must stay unauthenticated. Only `id`, `type`, `state`, and `quantization` reach the browser. The Models tab also cross-checks the inventory against LiteLLM's alias-to-upstream map, separating downloaded-and-routed models from downloaded models with no route and routes whose upstream model is not downloaded. Downloaded embedding models without a route are listed in the inventory but excluded from the gap count, since they are often used directly by local apps. Routes to other providers, such as TTS or cloud models, appear as informational entries rather than missing local files. Each inventory row also has a **Load** or **Unload** button. These call LM Studio 0.4's `POST /api/v1/models/load` and `/unload` endpoints, through the signed agent when `agent_lmstudio_service_id` is set, and refuse with a clear message on an older LM Studio build. Through the agent, a control request is queued and answered immediately with an operation; the Models tab polls `GET /v1/operations/{id}` every two seconds, keeps the row in a **Loading…** or **Unloading…** state, and refreshes the inventory when the operation finishes. The agent reads each downloaded model's size from the LM Studio CLI index, and a load is refused with `insufficient_memory` when the model is larger than the host's currently available memory. One control action runs at a time per service: a second load or unload gets `409 control_in_progress`, and the Models tab shows a **Control in progress** notice instead of starting a duplicate operation. Without an agent, the direct call still runs synchronously, bounded by `agent_model_load_timeout_ms`. The Overview tab of an agent service also polls a **Host metrics** section: CPU usage and load average, macOS memory pressure (`kern.memorystatus_vm_pressure_level`) with available memory (`vm_stat`) and swap, and GPU utilization from `ioreg`. Memory pressure is shown instead of raw used percent, because macOS counts reclaimable cache as used. It needs no root privileges, and values the agent could not read stay blank instead of showing zero.
 
-### Long model loads
+### Model load timeouts
 
-A load is synchronous: the Panel holds the request open until LM Studio reports
-the model in memory, bounded by `agent_model_load_timeout_ms` (180000 ms by
-default, 600000 ms maximum). The Panel's web server has to allow a request of
-that length, or the browser gets an error while LM Studio keeps loading.
+Through the host agent, a load is asynchronous: the agent queues the operation,
+answers immediately, and runs LM Studio's call in the background. The Panel
+polls the operation every two seconds, so no browser or proxy request waits for
+the model and the Panel's web-server timeouts do not need raising.
+
+`agent_model_load_timeout_ms` (180000 ms by default, 600000 ms maximum) still
+bounds the agent's background load. Set the agent's `load_timeout_ms` a few
+seconds below it, so the agent reports its own timeout before the operation
+expires. A finished operation refreshes the model list; if the agent restarts
+mid-load, the operation becomes `unknown` and the Models tab shows the real
+state after a refresh.
+
+Direct mode (`agent_lmstudio_service_id` empty) still holds one request open
+for up to `agent_model_load_timeout_ms`, so it needs the Panel web server to
+allow a request of that length:
 
 ```nginx
 # Panel site config, in the location block that runs index.php
@@ -101,12 +112,10 @@ fastcgi_send_timeout 300s;
 request_terminate_timeout = 300s
 ```
 
-Keep the Panel's wait below the tightest hop: nginx `fastcgi_read_timeout`,
-PHP-FPM `request_terminate_timeout`, and any reverse proxy in front of the
-Panel (Cloudflare's proxy read timeout is 100 s). In the agent config, set
-`load_timeout_ms` a few seconds below `agent_model_load_timeout_ms`, so the
-agent's own error reaches the UI before the Panel stops waiting. If a request
-is cut anyway, refresh the Models tab: LM Studio may have finished the load.
+Keep that wait below the tightest hop: nginx `fastcgi_read_timeout`, PHP-FPM
+`request_terminate_timeout`, and any reverse proxy in front of the Panel
+(Cloudflare's proxy read timeout is 100 s). If a direct request is cut, refresh
+the Models tab: LM Studio may have finished the load.
 
 ### Local smoke test
 
@@ -211,7 +220,7 @@ Extension settings are registered by the provider and can be changed in **Admin 
 | `litellm_management_key` | empty | LiteLLM Management key or scoped proxy-admin key for `/key/list`, `/key/generate`, `/key/delete`, and `/model/info`; encrypted at rest and never sent to the frontend |
 | `lmstudio_base_url` | `http://host.docker.internal:1234` | Direct server-side LM Studio origin for the read-only inventory, used only when `agent_lmstudio_service_id` is empty |
 | `agent_lmstudio_service_id` | empty | Host agent service ID for the signed inventory and model load/unload. When set, the Panel reads and controls through the agent and LM Studio can stay on `127.0.0.1` |
-| `agent_model_load_timeout_ms` | `180000` | How long the browser waits for a model load, through the host agent or directly. Keep it below the Panel web server's read timeouts (see [Long model loads](#long-model-loads)); a large local model can take minutes |
+| `agent_model_load_timeout_ms` | `180000` | How long the agent may spend loading a model in the background, or how long a direct load request waits. The agent path polls an operation, so the browser never waits. Keep the agent's `load_timeout_ms` a few seconds below this; a large local model can take minutes |
 | `cloudflare_api_token` | empty | Cloudflare API token for ComfyUI access-key provisioning; encrypted at rest and never sent to the frontend |
 | `cloudflare_account_id` | empty | Cloudflare account that owns the ComfyUI Access application |
 | `cloudflare_access_app_id` | empty | Cloudflare Access application ID for the ComfyUI hostname |
@@ -243,7 +252,7 @@ Admin (root only):
 - `GET /api/admin/extensions/nulaunchpad/services/{service}/litellm` (read-only models/readiness for the mapped LiteLLM agent)
 - `GET /api/admin/extensions/nulaunchpad/services/{service}/model-map` (read-only alias-to-upstream map, root-admin only, loaded separately by the Gateway and Models tabs)
 - `GET /api/admin/extensions/nulaunchpad/services/{service}/lmstudio-models` (read-only LM Studio downloaded-model inventory with load state, root-admin only)
-- `POST /api/admin/extensions/nulaunchpad/services/{service}/lmstudio-models/load` and `/unload` (root-admin only; forwards the model or instance id to LM Studio)
+- `POST /api/admin/extensions/nulaunchpad/services/{service}/lmstudio-models/load` and `/unload` (root-admin only; queues the model or instance id through the agent) and `GET .../lmstudio-models/operations/{operation}` (root-admin only; polls the agent operation)
 - `GET /api/admin/extensions/nulaunchpad/agent/metrics` (root-admin only; cached CPU, memory, and GPU reading from the host agent)
 - `GET /api/admin/extensions/nulaunchpad/services/{service}/keys` (NuLaunchpad-managed keys for the mapped LiteLLM agent)
 - `POST /api/admin/extensions/nulaunchpad/services/{service}/keys` (create a model-scoped key; returns the plaintext once)
@@ -383,7 +392,7 @@ After enabling the extension, the Panel runs the migration automatically. The ac
 
 ## Host agent control
 
-The optional host agent covers services the Panel host cannot reach and can start/stop **existing, allowlisted per-user LaunchAgents**. It lives in [`host-agent/`](host-agent/) and exposes signed `GET /v1/host`, `GET /v1/host/metrics`, `GET /v1/services`, `POST /v1/services/{id}/health`, `GET /v1/services/{id}/models`, `POST /v1/services/{id}/models/load`, `POST /v1/services/{id}/models/unload`, `POST /v1/services/{id}/start`, `POST /v1/services/{id}/stop`, and `GET /v1/operations/{id}`. The opt-in `models` action reads only the configured `/api/v0/models` path and returns allowlisted fields; `load`/`unload` post a bounded identifier to LM Studio's fixed v1 paths and advertise `models.control`. `GET /v1/host/metrics` reports CPU, memory, and GPU load for the Mac and is always advertised as `metrics.host`. Start/stop require a UUIDv4 `Idempotency-Key`, are limited to configured `launchd` services, and return queued operations that are persisted in `operation_file` and audited before dispatch.
+The optional host agent covers services the Panel host cannot reach and can start/stop **existing, allowlisted per-user LaunchAgents**. It lives in [`host-agent/`](host-agent/) and exposes signed `GET /v1/host`, `GET /v1/host/metrics`, `GET /v1/services`, `POST /v1/services/{id}/health`, `GET /v1/services/{id}/models`, `POST /v1/services/{id}/models/load`, `POST /v1/services/{id}/models/unload`, `POST /v1/services/{id}/start`, `POST /v1/services/{id}/stop`, and `GET /v1/operations/{id}`. The opt-in `models` action reads only the configured `/api/v0/models` path and returns allowlisted fields; `load`/`unload` post a bounded identifier to LM Studio's fixed v1 paths and advertise `models.control`. `GET /v1/host/metrics` reports CPU, memory pressure/availability, and GPU load for the Mac and is always advertised as `metrics.host`; the `models` inventory also carries each model's `size_bytes` from the LM Studio CLI index. Start/stop require a UUIDv4 `Idempotency-Key`, are limited to configured `launchd` services, and return queued operations that are persisted in `operation_file` and audited before dispatch. Model `load`/`unload` use the same store, per-service lock, and `GET /v1/operations/{id}` endpoint, and also answer `202` immediately.
 
 Before control, the agent re-reads `launchctl print`, validates that the plist is a regular non-symlink file directly under `~/Library/LaunchAgents`, owned by the agent user, not group/world writable, and contains the configured `Label`. It never writes a plist, runs a shell, uses `sudo`, or accepts a target from a request. A running operation that is interrupted by restart becomes terminal `unknown`; it is never re-dispatched. Operations and idempotency claims are retained for at least 7 days.
 

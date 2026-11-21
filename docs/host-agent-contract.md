@@ -621,7 +621,7 @@ Before dispatch, the worker re-reads the target. If the desired state is already
 
 Concurrency and recovery:
 
-- At most one non-terminal operation may exist per service. A second distinct action/key receives `409 operation_in_progress`; a duplicate of the in-flight idempotency key returns the existing operation.
+- At most one non-terminal operation may exist per service. A second distinct action/key receives `409 control_in_progress`; a duplicate of the in-flight idempotency key returns the existing operation.
 - Every operation has a hard execution deadline of 30 seconds. On timeout, terminate the child/API call, re-read the target state, and then record `succeeded` if the desired state is confirmed, `failed` if the opposite state is confirmed, or `unknown` with `operation_timeout` if it cannot be determined. Always release the service lock. An operation must not hold the lock indefinitely.
 - A successful command exit is not enough: an operation may enter `succeeded` only after the agent observes the desired state (for example, systemd `active` for start and `inactive` for stop, or Docker `running`/`stopped`). Poll within the deadline; otherwise record `unknown` or `failed` according to the observed state.
 - Persist the `queued` operation, idempotency claim, service lock, and accepted audit record before dispatch. If any of those cannot be made durable, do not dispatch; return `503 unavailable` and leave no operation that claims to have started.
@@ -984,7 +984,7 @@ The browser-facing response must not include the agent's base URL, key ID, signa
 
 - `403` for a Panel user who lacks control permission, or `403 control_disabled` when the agent/control switch is off. An agent `403` is a backend mapping/configuration failure, not user authorization;
 - `404` for an unknown local catalog row or local operation;
-- `409` for `state_conflict`, `operation_in_progress`, or `idempotency_conflict`;
+- `409` for `state_conflict`, `control_in_progress`, or `idempotency_conflict`;
 - `429` for agent rate limiting;
 - `502/503` for an unreachable or invalid agent before any action could have been dispatched, with a request ID for support. Agent `400`, `401`, `403`, and `404` responses are sanitized backend mapping/configuration failures, not passed through as browser permission or resource errors;
 - `504 operation_unknown` when the agent may have acted but no dependable outcome was received. This is not reported as success or failure. Use this for an ambiguous post-dispatch failure even if the agent returned a 5xx or malformed body.
@@ -1072,7 +1072,7 @@ Agent error envelope:
 | 404 | `not_found` | Unknown path |
 | 405 | `method_not_allowed` | Method not valid for this path |
 | 409 | `state_conflict` | Service is transitioning, in an unknown state, or cannot be re-read |
-| 409 | `operation_in_progress` | Another operation for the service is non-terminal |
+| 409 | `control_in_progress` | Another operation for the service is non-terminal |
 | 409 | `idempotency_conflict` | Key was reused with a different request |
 | 413 | `payload_too_large` | Body exceeds the 8 KiB limit |
 | 429 | `rate_limited` | Backoff required |

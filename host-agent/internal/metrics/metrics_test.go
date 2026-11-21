@@ -13,8 +13,11 @@ type fakeRunner struct {
 	calls   int
 }
 
-func (f *fakeRunner) Output(_ context.Context, name string, _ ...string) ([]byte, error) {
+func (f *fakeRunner) Output(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.calls++
+	if output, ok := f.outputs[name+" "+strings.Join(args, " ")]; ok {
+		return []byte(output), nil
+	}
 	if output, ok := f.outputs[name]; ok {
 		return []byte(output), nil
 	}
@@ -39,6 +42,14 @@ const sysctlFixture = `68719476736
 total = 2048.00M  used = 123.25M  free = 1924.75M (encrypted)
 `
 
+const vmStatFixture = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                   457666.
+Pages active:                                1735105.
+Pages inactive:                              1706872.
+Pages speculative:                             29423.
+Pages wired down:                             188586.
+`
+
 const ioregFixture = `    |   "PerformanceStatistics" = {"In use system memory (driver)"=0,"Device Utilization %"=18,"Renderer Utilization %"=18,"In use system memory"=393592832}
     |   "model" = "Apple M1 Max"
 `
@@ -54,19 +65,14 @@ func TestParseTopUsesTheLastSample(t *testing.T) {
 		t.Fatalf("unexpected cpu usage: %v", usage)
 	}
 
-	used := parsePhysMem(topFixture)
-	if used == nil {
-		t.Fatal("expected a memory reading")
-	}
-	if *used != 56*1024*1024*1024 {
-		t.Fatalf("unexpected used bytes: %d", *used)
-	}
 }
 
 func TestSampleBuildsSnapshotFromSystemTools(t *testing.T) {
 	runner := &fakeRunner{outputs: map[string]string{
 		"/usr/bin/top":     topFixture,
 		"/usr/sbin/sysctl": sysctlFixture,
+		"/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level": "1\n",
+		"/usr/bin/vm_stat": vmStatFixture,
 		"/usr/sbin/ioreg":  ioregFixture,
 	}}
 
@@ -84,8 +90,11 @@ func TestSampleBuildsSnapshotFromSystemTools(t *testing.T) {
 	if snapshot.Memory.TotalBytes == nil || *snapshot.Memory.TotalBytes != 68719476736 {
 		t.Fatalf("unexpected total memory: %v", snapshot.Memory.TotalBytes)
 	}
-	if snapshot.Memory.UsedPercent == nil || *snapshot.Memory.UsedPercent <= 0 {
-		t.Fatalf("unexpected memory percent: %v", snapshot.Memory.UsedPercent)
+	if snapshot.Memory.AvailableBytes == nil || *snapshot.Memory.AvailableBytes != (457666+1706872+29423)*16384 {
+		t.Fatalf("unexpected available memory: %v", snapshot.Memory.AvailableBytes)
+	}
+	if snapshot.Memory.Pressure == nil || *snapshot.Memory.Pressure != "normal" {
+		t.Fatalf("unexpected memory pressure: %v", snapshot.Memory.Pressure)
 	}
 	if snapshot.Memory.SwapUsedBytes == nil || *snapshot.Memory.SwapUsedBytes == 0 {
 		t.Fatalf("unexpected swap used: %v", snapshot.Memory.SwapUsedBytes)
@@ -102,6 +111,8 @@ func TestSampleCachesReadings(t *testing.T) {
 	runner := &fakeRunner{outputs: map[string]string{
 		"/usr/bin/top":     topFixture,
 		"/usr/sbin/sysctl": sysctlFixture,
+		"/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level": "1\n",
+		"/usr/bin/vm_stat": vmStatFixture,
 		"/usr/sbin/ioreg":  ioregFixture,
 	}}
 	now := time.Unix(1763603600, 0)
@@ -149,13 +160,7 @@ func TestSampleLeavesUnreadableValuesNull(t *testing.T) {
 	if snapshot.Memory.TotalBytes != nil {
 		t.Fatalf("expected null total memory, got %v", snapshot.Memory.TotalBytes)
 	}
-}
-
-func TestParsePhysMemRejectsUnexpectedOutput(t *testing.T) {
-	if used := parsePhysMem("nothing to see"); used != nil {
-		t.Fatalf("expected no reading, got %v", used)
-	}
-	if !strings.Contains(topFixture, "PhysMem") {
-		t.Fatal("fixture should contain a PhysMem line")
+	if snapshot.Memory.AvailableBytes != nil || snapshot.Memory.Pressure != nil {
+		t.Fatalf("expected null available memory and pressure, got %v / %v", snapshot.Memory.AvailableBytes, snapshot.Memory.Pressure)
 	}
 }

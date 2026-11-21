@@ -77,7 +77,7 @@ func TestReadOnlyEndpoints(t *testing.T) {
 		t.Fatalf("request id header = %q", hostResponse.Header.Get(auth.HeaderRequestID))
 	}
 	hostBody := readJSON(t, hostResponse)
-	if hostBody["api_version"] != "1.2" || hostBody["signing_revision"] != float64(2) {
+	if hostBody["api_version"] != "1.3" || hostBody["signing_revision"] != float64(2) {
 		t.Fatalf("host body = %#v", hostBody)
 	}
 	capabilities := hostBody["capabilities"].([]any)
@@ -248,6 +248,29 @@ func waitForOperation(t *testing.T, base, id string, timeout time.Duration) map[
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		response := doSignedGet(t, base, "/v1/operations/"+id)
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("operation status = %d: %s", response.StatusCode, readRaw(t, response))
+		}
+		operation := readJSON(t, response)["operation"].(map[string]any)
+		switch operation["state"] {
+		case "succeeded", "failed", "noop", "unknown":
+			return operation
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("operation %s did not finish", id)
+
+	return nil
+}
+
+// waitForModelOperation polls with the fixed timestamp the model tests use for
+// their server clock, unlike waitForOperation which signs with the real clock.
+func waitForModelOperation(t *testing.T, base, id string, timeout time.Duration) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		requestID := fmt.Sprintf("%08x-0000-4000-8000-%012x", time.Now().UnixNano()&0xffffffff, time.Now().UnixNano()&0xffffffffffff)
+		response := doSignedRequest(t, base, http.MethodGet, "/v1/operations/"+id, requestID, testNonce(t), "")
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("operation status = %d: %s", response.StatusCode, readRaw(t, response))
 		}
@@ -490,22 +513,31 @@ func TestModelControlForwardsLoadAndUnload(t *testing.T) {
 
 	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
 	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
 
 	httpServer := httptest.NewServer(server.Handler())
 	defer httpServer.Close()
 
 	load := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440000", "Q2wE5rT8yU1iO4pA7sD0fG", "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a01", `{"model":"local-llm"}`)
-	if load.StatusCode != http.StatusOK {
+	if load.StatusCode != http.StatusAccepted {
 		t.Fatalf("load status = %d", load.StatusCode)
 	}
-	loaded := readJSON(t, load)
-	if loaded["status"] != "loaded" || loaded["instance_id"] != "local-llm" {
-		t.Fatalf("load body = %#v", loaded)
+	loadID := readJSON(t, load)["operation"].(map[string]any)["id"].(string)
+	if terminal := waitForModelOperation(t, httpServer.URL, loadID, 2*time.Second); terminal["state"] != "succeeded" {
+		t.Fatalf("load operation = %#v", terminal)
 	}
 
 	unload := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/unload", "6ba7b810-9dad-41d1-80b4-00c04fd430c8", "J9mK2pQ7sV4xN8cR1tY6uA", "c9f0f895-fb98-4c3b-8f0d-2f0b1c1c1c02", `{"instance_id":"local-llm"}`)
-	if unload.StatusCode != http.StatusOK {
+	if unload.StatusCode != http.StatusAccepted {
 		t.Fatalf("unload status = %d", unload.StatusCode)
+	}
+	unloadID := readJSON(t, unload)["operation"].(map[string]any)["id"].(string)
+	if terminal := waitForModelOperation(t, httpServer.URL, unloadID, 2*time.Second); terminal["state"] != "succeeded" {
+		t.Fatalf("unload operation = %#v", terminal)
 	}
 
 	if len(paths) != 2 || paths[0] != "/api/v1/models/load" || paths[1] != "/api/v1/models/unload" {
@@ -624,18 +656,81 @@ func TestModelControlAcceptsThePanelIdempotencyKey(t *testing.T) {
 
 	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
 	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
 
 	httpServer := httptest.NewServer(server.Handler())
 	defer httpServer.Close()
 
 	accepted := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440000", testNonce(t), "6ba7b810-9dad-41d1-80b4-00c04fd430c8", `{"model":"local-llm"}`)
-	if accepted.StatusCode != http.StatusOK {
-		t.Fatalf("signed control status = %d, want 200", accepted.StatusCode)
+	if accepted.StatusCode != http.StatusAccepted {
+		t.Fatalf("signed control status = %d, want 202", accepted.StatusCode)
 	}
 
 	missing := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "6ba7b811-9dad-41d1-80b4-00c04fd430c9", testNonce(t), "", `{"model":"local-llm"}`)
 	if missing.StatusCode != http.StatusBadRequest {
 		t.Fatalf("missing idempotency status = %d, want 400", missing.StatusCode)
+	}
+}
+
+func TestModelControlRejectsConcurrentOperations(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-release
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"instance_id":"local-llm","status":"loaded"}`))
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load", "unload"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	first := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440010", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a10", `{"model":"local-llm"}`)
+	if first.StatusCode != http.StatusAccepted {
+		t.Fatalf("first load status = %d: %s", first.StatusCode, readRaw(t, first))
+	}
+	firstID := readJSON(t, first)["operation"].(map[string]any)["id"].(string)
+	<-started
+
+	conflict := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "6ba7b810-9dad-41d1-80b4-00c04fd430c9", testNonce(t), "c9f0f895-fb98-4c3b-8f0d-2f0b1c1c1c11", `{"model":"local-llm"}`)
+	if conflict.StatusCode != http.StatusConflict {
+		t.Fatalf("concurrent load status = %d: %s", conflict.StatusCode, readRaw(t, conflict))
+	}
+	if errorBody, _ := readJSON(t, conflict)["error"].(map[string]any); errorBody["code"] != "control_in_progress" {
+		t.Fatalf("concurrent load body = %#v", errorBody)
+	}
+
+	close(release)
+	if terminal := waitForModelOperation(t, httpServer.URL, firstID, 2*time.Second); terminal["state"] != "succeeded" {
+		t.Fatalf("first load operation = %#v", terminal)
+	}
+
+	second := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "6ba7b811-9dad-41d1-80b4-00c04fd430c9", testNonce(t), "c9f0f895-fb98-4c3b-8f0d-2f0b1c1c1c12", `{"model":"local-llm"}`)
+	if second.StatusCode != http.StatusAccepted {
+		t.Fatalf("load after completion status = %d: %s", second.StatusCode, readRaw(t, second))
 	}
 }
 

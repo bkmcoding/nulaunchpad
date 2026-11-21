@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Badge, httpErrorToHuman } from '@pterodactyl/sdk';
 import { getAgentMetrics } from '../../api';
+import { formatBytes, formatPercent, pressureLabel } from '../../logic';
 import { ServiceSection } from './ServicePrimitives';
 
 /**
@@ -109,31 +110,4 @@ function MetricCard({
             <p className="nlp:mt-2 nlp:break-words nlp:text-xs nlp:text-muted-foreground">{detail}</p>
         </div>
     );
-}
-
-function formatPercent(value: number | null): string {
-    return value === null || !Number.isFinite(value) ? '—' : `${value.toFixed(1)}%`;
-}
-
-function pressureLabel(pressure?: 'normal' | 'warning' | 'critical' | null): string {
-    switch (pressure) {
-        case 'normal':
-            return 'Normal';
-        case 'warning':
-            return 'Warning';
-        case 'critical':
-            return 'Critical';
-        default:
-            return '—';
-    }
-}
-
-function formatBytes(value: number | null): string {
-    if (value === null || !Number.isFinite(value)) {
-        return '—';
-    }
-
-    const gibibytes = value / (1024 ** 3);
-
-    return `${gibibytes >= 10 ? gibibytes.toFixed(1) : gibibytes.toFixed(2)} GiB`;
 }

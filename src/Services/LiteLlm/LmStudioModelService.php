@@ -430,9 +430,15 @@ final class LmStudioModelService
 
     private function agentClient(ExtensionSettingsRegistry $settings): AgentInventoryClient
     {
-        return $this->agent ?? new HostAgentClient(
-            HostAgentConfig::fromSettings($settings),
-            new CurlAgentTransport(),
+        if ($this->agent !== null) {
+            return $this->agent;
+        }
+
+        $config = HostAgentConfig::fromSettings($settings);
+
+        return new HostAgentClient(
+            $config,
+            new CurlAgentTransport($config->caFile, $config->curlPin()),
         );
     }
 

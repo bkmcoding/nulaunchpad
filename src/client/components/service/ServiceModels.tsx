@@ -9,7 +9,7 @@ import {
     loadAdminLmStudioModel,
     unloadAdminLmStudioModel,
 } from '../../api';
-import { lmStudioRoutingCoverage } from '../../logic';
+import { formatBytes, lmStudioRoutingCoverage, pressureLabel } from '../../logic';
 import type {
     LmStudioOperation,
     LmStudioOperationState,
@@ -22,12 +22,6 @@ type TrackedOperation = { id: string; action: 'load' | 'unload'; model: string }
 
 function isTerminalOperation(state: LmStudioOperationState): boolean {
     return state === 'succeeded' || state === 'failed' || state === 'noop' || state === 'unknown';
-}
-
-function formatBytes(value: number): string {
-    const gibibytes = value / (1024 ** 3);
-
-    return `${gibibytes >= 10 ? gibibytes.toFixed(1) : gibibytes.toFixed(2)} GiB`;
 }
 
 export function LmStudioModelsSection({
@@ -59,7 +53,8 @@ export function LmStudioModelsSection({
         staleTime: 5_000,
         retry: false,
     });
-    const availableBytes = metricsQuery.data?.metrics.memory.available_bytes ?? null;
+    const memory = metricsQuery.data?.metrics.memory;
+    const availableBytes = memory?.available_bytes ?? null;
     const refreshInventory = () => queryClient.invalidateQueries({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
     });
@@ -170,7 +165,9 @@ export function LmStudioModelsSection({
     const inventoryNote = inventoryQuery.isPending
         ? 'Reading LM Studio models…'
         : inventoryQuery.isError || !inventoryQuery.data
-            ? 'The LM Studio model list could not be read.'
+            ? `The LM Studio model list could not be read.${
+                inventoryQuery.isError ? ` ${httpErrorToHuman(inventoryQuery.error)}` : ''
+            }`
             : inventoryQuery.data.message
                 ?? (inventoryModels.length === 0 ? 'LM Studio reported no downloaded models.' : null);
     const routingCoverage = inventoryQuery.isSuccess
@@ -193,6 +190,28 @@ export function LmStudioModelsSection({
                     Downloaded models and whether LM Studio has them in memory. Loading a model
                     needs LM Studio 0.4.0 or newer.
                 </p>
+                <div className="nlp:mt-3 nlp:flex nlp:flex-wrap nlp:items-baseline nlp:gap-x-3 nlp:gap-y-1 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3">
+                    <span className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                        Available memory
+                    </span>
+                    {memory ? (
+                        <>
+                            <span className="nlp:text-lg nlp:font-semibold">{formatBytes(memory.available_bytes)}</span>
+                            <span className="nlp:text-xs nlp:text-muted-foreground">
+                                of {formatBytes(memory.total_bytes)} · pressure {pressureLabel(memory.pressure)}
+                            </span>
+                            <span className="nlp:ml-auto nlp:text-xs nlp:text-muted-foreground">
+                                Loads are checked against this reading.
+                            </span>
+                        </>
+                    ) : metricsQuery.isPending ? (
+                        <span className="nlp:text-xs nlp:text-muted-foreground">Reading host memory…</span>
+                    ) : (
+                        <span className="nlp:text-xs nlp:text-muted-foreground">
+                            Could not be read, so fit checks are disabled. {httpErrorToHuman(metricsQuery.error)}
+                        </span>
+                    )}
+                </div>
                 {conflict ? (
                     <div
                         role="status"

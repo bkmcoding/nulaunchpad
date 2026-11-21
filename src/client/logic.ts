@@ -48,6 +48,21 @@ export function formatPercent(value: number | null | undefined): string {
         : `${value.toFixed(1)}%`;
 }
 
+export function pressureLabel(
+    pressure: 'normal' | 'warning' | 'critical' | null | undefined
+): string {
+    switch (pressure) {
+        case 'normal':
+            return 'Normal';
+        case 'warning':
+            return 'Warning';
+        case 'critical':
+            return 'Critical';
+        default:
+            return 'Unknown';
+    }
+}
+
 export function formatUptime(milliseconds: number | null | undefined): string {
     if (milliseconds === null || milliseconds === undefined || milliseconds <= 0) {
         return '—';

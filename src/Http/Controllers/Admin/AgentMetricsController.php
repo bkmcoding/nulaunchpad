@@ -23,10 +23,8 @@ class AgentMetricsController
         }
 
         try {
-            $client = new HostAgentClient(
-                HostAgentConfig::fromSettings($settings),
-                new CurlAgentTransport(),
-            );
+            $config = HostAgentConfig::fromSettings($settings);
+            $client = $this->client($config);
             $payload = $client->hostMetrics();
         } catch (AgentException $exception) {
             return $this->failure($exception);
@@ -42,6 +40,14 @@ class AgentMetricsController
             ['metrics' => $metrics],
             200,
             ['Cache-Control' => 'no-store, private'],
+        );
+    }
+
+    private function client(HostAgentConfig $config): HostAgentClient
+    {
+        return new HostAgentClient(
+            $config,
+            new CurlAgentTransport($config->caFile, $config->curlPin()),
         );
     }
 

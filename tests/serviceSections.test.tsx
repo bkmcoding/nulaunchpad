@@ -493,6 +493,18 @@ describe('service page sections', () => {
         expect(screen.queryByText('Routing coverage')).not.toBeInTheDocument();
     });
 
+    it('shows the underlying error when the model inventory cannot be read', async () => {
+        vi.mocked(getAdminLmStudioModels).mockRejectedValue(
+            new Error('The host agent could not be reached.')
+        );
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText(
+            'The LM Studio model list could not be read. The host agent could not be reached.'
+        )).toBeInTheDocument();
+    });
+
     it('loads a downloaded model on demand and refreshes the inventory', async () => {
         const user = userEvent.setup();
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
@@ -633,6 +645,20 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(screen.queryByRole('status')).not.toBeInTheDocument();
         }, { timeout: 2_000 });
+    });
+
+    it('shows available host memory next to the model list', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: 21474836480 }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText('Available memory')).toBeInTheDocument();
+        expect(await screen.findByText('32.0 GiB')).toBeInTheDocument();
+        expect(screen.getByText(/of 64.0 GiB/)).toBeInTheDocument();
+        expect(screen.getByText(/Loads are checked against this reading/)).toBeInTheDocument();
     });
 
     it('unloads a loaded model from the inventory table', async () => {

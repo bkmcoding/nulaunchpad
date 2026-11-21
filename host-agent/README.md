@@ -10,15 +10,27 @@ and start/stop for existing allowlisted per-user LaunchAgents.
   string.
 - Persistent nonce file so a restart does not re-accept a replayed request.
 - Allowlisted `http` services and `launchd` services with explicit `health`,
-  `models`, `start`, and/or `stop` actions. HTTP services cannot be controlled.
+  `models`, `load`, `unload`, `start`, and/or `stop` actions. HTTP services
+  cannot be started or stopped; `load` and `unload` are HTTP-only.
 - A models-only `http` service may omit `[services.health]`; the `health`
   action still requires a valid health block.
 - An opt-in read-only `models` action for `http` services. It only calls the
   configured `/api/v0/models` path, returns allowlisted fields (`id`, `type`,
   `state`, `quantization`), and advertises `inventory.http` in `/v1/host`. It
   sends no credential, so the target must accept unauthenticated reads.
+- Opt-in `load` and `unload` actions for the same `http` service. They post a
+  bounded identifier in a signed JSON body to LM Studio's fixed
+  `/api/v1/models/load` and `/api/v1/models/unload` paths and advertise
+  `models.control`. LM Studio 0.4.0 or newer is required; a 404 becomes a clear
+  version message instead of a silent failure. The model id never enters a URL,
+  so the action cannot become a general proxy.
+- `GET /v1/host/metrics`, a cached reading of the Mac's CPU, memory, and GPU
+  load. It is always advertised as `metrics.host` and needs no configuration.
+  CPU and memory come from `top`, `sysctl`, and `sw_vers`; GPU utilization comes
+  from `ioreg`, which needs no root. Unreadable values stay null rather than 0.
 - `GET /v1/host`, `GET /v1/services`, `POST /v1/services/{id}/health`,
-  `GET /v1/services/{id}/models`, `POST /v1/services/{id}/start`,
+  `GET /v1/services/{id}/models`, `POST /v1/services/{id}/models/load`,
+  `POST /v1/services/{id}/models/unload`, `POST /v1/services/{id}/start`,
   `POST /v1/services/{id}/stop`, and `GET /v1/operations/{id}`.
 - A durable file-backed operation/idempotency store, per-service lock, strict
   pre-dispatch audit, launchd bootstrap/kickstart/bootout, a 30-second operation

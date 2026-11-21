@@ -158,11 +158,31 @@ namespace {
         /** @var list<LiteLlmResponse> */
         public array $inventoryResponses = [];
 
+        /** @var list<array{action: string, base: string, identifier: string}> */
+        public array $controlCalls = [];
+
+        /** @var list<LiteLlmResponse> */
+        public array $controlResponses = [];
+
         public function getInventory(string $baseUrl): LiteLlmResponse
         {
             $this->inventoryCalls[] = $baseUrl;
 
             return array_shift($this->inventoryResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
+        }
+
+        public function loadModel(string $baseUrl, string $model): LiteLlmResponse
+        {
+            $this->controlCalls[] = ['action' => 'load', 'base' => $baseUrl, 'identifier' => $model];
+
+            return array_shift($this->controlResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
+        }
+
+        public function unloadModel(string $baseUrl, string $instanceId): LiteLlmResponse
+        {
+            $this->controlCalls[] = ['action' => 'unload', 'base' => $baseUrl, 'identifier' => $instanceId];
+
+            return array_shift($this->controlResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
         }
 
         public function getModels(string $baseUrl, string $apiKey): LiteLlmResponse
@@ -226,6 +246,41 @@ namespace {
             }
 
             return $this->modelsPayload;
+        }
+
+        /** @var list<array{action: string, service: string, identifier: string}> */
+        public array $controlCalls = [];
+
+        /** @var array<string, mixed> */
+        public array $controlPayload = [
+            'model' => 'local-llm',
+            'instance_id' => 'local-llm',
+            'status' => 'loaded',
+            'load_time_seconds' => 4.2,
+        ];
+
+        public ?AgentException $controlError = null;
+
+        public function loadModel(string $serviceId, string $model): array
+        {
+            $this->controlCalls[] = ['action' => 'load', 'service' => $serviceId, 'identifier' => $model];
+
+            if ($this->controlError !== null) {
+                throw $this->controlError;
+            }
+
+            return $this->controlPayload;
+        }
+
+        public function unloadModel(string $serviceId, string $instanceId): array
+        {
+            $this->controlCalls[] = ['action' => 'unload', 'service' => $serviceId, 'identifier' => $instanceId];
+
+            if ($this->controlError !== null) {
+                throw $this->controlError;
+            }
+
+            return $this->controlPayload;
         }
     }
 
@@ -980,6 +1035,91 @@ PHP);
         assertSame([], $inventory['models']);
         assertTrue(str_contains((string) $inventory['message'], 'inventory.http'), 'missing capability message');
         assertSame([], $agent->modelCalls);
+    });
+
+    test('LM Studio model load runs through the signed host agent when configured', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['health.http', 'inventory.http', 'models.control']];
+
+        $result = (new LmStudioModelService($http, $agent))->load(settings(), 'local-llm');
+
+        assertSame(null, $result['message']);
+        assertSame('local-llm', $result['model']);
+        assertSame('loaded', $result['status']);
+        assertSame('local-llm', $result['instance_id']);
+        assertSame(
+            [['action' => 'load', 'service' => 'lmstudio', 'identifier' => 'local-llm']],
+            $agent->controlCalls,
+        );
+        assertSame([], $http->controlCalls);
+    });
+
+    test('LM Studio model control requires the models.control agent capability', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['health.http', 'inventory.http']];
+
+        $result = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->unload(settings(), 'local-llm');
+
+        assertTrue(str_contains((string) $result['message'], 'models.control'), 'missing capability message');
+        assertSame([], $agent->controlCalls);
+    });
+
+    test('LM Studio model control reaches the server directly without an agent', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm"}', 5);
+
+        $result = (new LmStudioModelService($http))->unload(settings(), 'local-llm');
+
+        assertSame(null, $result['message']);
+        assertSame('unloaded', $result['status']);
+        assertSame(
+            [['action' => 'unload', 'base' => 'http://127.0.0.1:1234', 'identifier' => 'local-llm']],
+            $http->controlCalls,
+        );
+    });
+
+    test('LM Studio model control explains an LM Studio build without the v1 endpoints', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->controlResponses[] = new LiteLlmResponse(404, '{}', 2);
+
+        $result = (new LmStudioModelService($http))->load(settings(), 'local-llm');
+
+        assertSame(null, $result['model']);
+        assertTrue(str_contains((string) $result['message'], '0.4.0'), 'version guidance missing');
+    });
+
+    test('LM Studio model control reports an unknown model without blaming the build', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->controlResponses[] = new LiteLlmResponse(
+            404,
+            '{"error":{"type":"model_not_found","message":"Model not found in downloaded models"}}',
+            2,
+        );
+
+        $result = (new LmStudioModelService($http))->load(settings(), 'definitely/not-a-model');
+
+        assertSame(null, $result['model']);
+        assertTrue(str_contains((string) $result['message'], 'could not find'), 'missing-model message missing');
+        assertTrue(! str_contains((string) $result['message'], '0.4.0'), 'version guidance shown for a known endpoint');
     });
 
     test('LM Studio inventory maps host agent failures to actionable messages', function (): void {

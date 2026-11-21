@@ -234,6 +234,74 @@ $assert($inventory['message'] === null, 'models response lost the null message')
 $assert($inventory['models'][0]['id'] === 'google/gemma-4-e4b', 'models response lost the model ID');
 $assert($inventory['models'][0]['state'] === 'not-loaded', 'models response lost the load state');
 
+$modelControlTransport = new class implements AgentTransport {
+    /** @var list<array{method: string, url: string, headers: array<string, string>, body: string}> */
+    public array $requests = [];
+
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        $this->requests[] = compact('method', 'url', 'headers', 'body');
+
+        return new AgentResponse(200, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode([
+            'instance_id' => 'local-llm',
+            'status' => 'loaded',
+            'load_time_seconds' => 4.2,
+        ], JSON_THROW_ON_ERROR));
+    }
+};
+
+$controlClient = new HostAgentClient($config, $modelControlTransport);
+$loaded = $controlClient->loadModel('lmstudio', 'local-llm');
+$controlRequest = $modelControlTransport->requests[0];
+$controlPath = parse_url($controlRequest['url'], PHP_URL_PATH);
+
+$assert($controlRequest['method'] === 'POST', 'model load was not a POST');
+$assert($controlPath === '/v1/services/lmstudio/models/load', 'model load target was '.$controlPath);
+$assert($controlRequest['body'] === '{"model":"local-llm"}', 'model load body was '.$controlRequest['body']);
+$assert($controlRequest['headers']['Content-Type'] === 'application/json', 'model load omitted the JSON content type');
+$assert(
+    preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $controlRequest['headers']['Idempotency-Key'] ?? '') === 1,
+    'model load did not send a UUIDv4 idempotency key',
+);
+$assert(
+    $controlRequest['headers']['X-NLP-Signature'] === HostAgentSigner::sign(
+        'POST',
+        '/v1/services/lmstudio/models/load',
+        'nlp-test-1',
+        $controlRequest['headers']['X-NLP-Timestamp'],
+        $controlRequest['headers']['X-NLP-Nonce'],
+        $controlRequest['headers']['X-NLP-Request-Id'],
+        $controlRequest['headers']['Idempotency-Key'],
+        $controlRequest['body'],
+        $secret,
+    ),
+    'model load signature does not cover the JSON body',
+);
+$assert($loaded['status'] === 'loaded', 'model load response lost the status');
+
+$controlClient->unloadModel('lmstudio', 'local-llm');
+$unloadRequest = $modelControlTransport->requests[1];
+$assert(
+    parse_url($unloadRequest['url'], PHP_URL_PATH) === '/v1/services/lmstudio/models/unload',
+    'model unload target was '.parse_url($unloadRequest['url'], PHP_URL_PATH),
+);
+$assert($unloadRequest['body'] === '{"instance_id":"local-llm"}', 'model unload body was '.$unloadRequest['body']);
+$assert(
+    ($unloadRequest['headers']['Idempotency-Key'] ?? '') !== $controlRequest['headers']['Idempotency-Key'],
+    'model unload reused the load idempotency key',
+);
+
+try {
+    $controlClient->loadModel('lmstudio', "bad\nmodel");
+    $failures[] = 'a model identifier with a control character was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'invalid_model', 'invalid model identifier was not typed');
+    $assert($exception->httpStatus === 422, 'invalid model identifier did not map to 422');
+}
+
 $modelsErrorTransport = new class implements AgentTransport {
     public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
     {

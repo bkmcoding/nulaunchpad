@@ -5,6 +5,9 @@ namespace NuLaunchpad\Services\LiteLlm;
 final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
 {
     private const TIMEOUT_MS = 4000;
+    // A load holds the request open until the model is in memory.
+    private const LOAD_TIMEOUT_MS = 300000;
+    private const UNLOAD_TIMEOUT_MS = 15000;
     // /model/info includes each deployment's full parameter set and can
     // exceed 64 KiB with a normal local model list. Keep a bounded cap with
     // enough room for the 200-entry model-map limit.
@@ -18,6 +21,16 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
     public function getInventory(string $baseUrl): LiteLlmResponse
     {
         return $this->send('GET', $baseUrl, '/api/v0/models', null);
+    }
+
+    public function loadModel(string $baseUrl, string $model): LiteLlmResponse
+    {
+        return $this->send('POST', $baseUrl, '/api/v1/models/load', null, ['model' => $model], self::LOAD_TIMEOUT_MS);
+    }
+
+    public function unloadModel(string $baseUrl, string $instanceId): LiteLlmResponse
+    {
+        return $this->send('POST', $baseUrl, '/api/v1/models/unload', null, ['instance_id' => $instanceId], self::UNLOAD_TIMEOUT_MS);
     }
 
     public function request(
@@ -43,6 +56,7 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
         string $path,
         ?string $apiKey,
         ?array $payload = null,
+        int $timeoutMs = self::TIMEOUT_MS,
     ): LiteLlmResponse {
         if (! function_exists('curl_init')) {
             return new LiteLlmResponse(0, '', 0, 'curl_unavailable');
@@ -96,8 +110,8 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
         $options = [
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_MAXREDIRS => 0,
-            CURLOPT_CONNECTTIMEOUT_MS => min(2000, self::TIMEOUT_MS),
-            CURLOPT_TIMEOUT_MS => self::TIMEOUT_MS,
+            CURLOPT_CONNECTTIMEOUT_MS => min(2000, $timeoutMs),
+            CURLOPT_TIMEOUT_MS => $timeoutMs,
             CURLOPT_PROXY => '',
             CURLOPT_NOPROXY => '*',
             CURLOPT_SSL_VERIFYPEER => true,

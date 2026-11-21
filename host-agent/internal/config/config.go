@@ -15,11 +15,13 @@ import (
 )
 
 const (
-	DefaultHealthTimeoutMS = 3000
-	MaxHealthTimeoutMS     = 5000
-	DefaultModelsTimeoutMS = 4000
-	MaxModelsTimeoutMS     = 5000
-	MaxServices            = 100
+	DefaultHealthTimeoutMS    = 3000
+	MaxHealthTimeoutMS        = 5000
+	DefaultModelsTimeoutMS    = 4000
+	MaxModelsTimeoutMS        = 5000
+	DefaultModelLoadTimeoutMS = 180000
+	MaxModelLoadTimeoutMS     = 600000
+	MaxServices               = 100
 )
 
 var (
@@ -66,6 +68,9 @@ type HealthConfig struct {
 type ModelsConfig struct {
 	URL       string `toml:"url"`
 	TimeoutMS int    `toml:"timeout_ms"`
+	// LoadTimeoutMS bounds a model load. Loading a large local model takes
+	// far longer than listing the catalog, so it has its own budget.
+	LoadTimeoutMS int `toml:"load_timeout_ms"`
 }
 
 type LoadedKey struct {
@@ -216,7 +221,7 @@ func (s Service) Validate() error {
 
 	seen := make(map[string]struct{}, len(s.Actions))
 	for _, action := range s.Actions {
-		if action != "health" && action != "start" && action != "stop" && action != "models" {
+		if action != "health" && action != "start" && action != "stop" && action != "models" && action != "load" && action != "unload" {
 			return fmt.Errorf("service %q has unsupported action %q", s.ID, action)
 		}
 		if _, exists := seen[action]; exists {
@@ -229,7 +234,14 @@ func (s Service) Validate() error {
 		return fmt.Errorf("service %q can start/stop only a launchd target", s.ID)
 	}
 
-	if s.HasAction("models") {
+	if s.HasAction("load") || s.HasAction("unload") {
+		if s.Kind != "http" {
+			return fmt.Errorf("service %q can load or unload models only on an http target", s.ID)
+		}
+	}
+
+	wantsModels := s.HasAction("models") || s.HasAction("load") || s.HasAction("unload")
+	if wantsModels {
 		if s.Kind != "http" {
 			return fmt.Errorf("service %q can read models only from an http target", s.ID)
 		}
@@ -336,6 +348,11 @@ func (m ModelsConfig) Validate() error {
 		return fmt.Errorf("models.timeout_ms must be between 500 and %d", MaxModelsTimeoutMS)
 	}
 
+	loadTimeout := m.EffectiveLoadTimeoutMS()
+	if loadTimeout < 5000 || loadTimeout > MaxModelLoadTimeoutMS {
+		return fmt.Errorf("models.load_timeout_ms must be between 5000 and %d", MaxModelLoadTimeoutMS)
+	}
+
 	return nil
 }
 
@@ -345,6 +362,14 @@ func (m ModelsConfig) EffectiveTimeoutMS() int {
 	}
 
 	return m.TimeoutMS
+}
+
+func (m ModelsConfig) EffectiveLoadTimeoutMS() int {
+	if m.LoadTimeoutMS == 0 {
+		return DefaultModelLoadTimeoutMS
+	}
+
+	return m.LoadTimeoutMS
 }
 
 func LoadKeys(cfg Config) ([]LoadedKey, error) {
@@ -395,7 +420,7 @@ func isTailscaleAddress(ip net.IP) bool {
 }
 
 func (c Config) Capabilities() []string {
-	capabilities := make([]string, 0, 5)
+	capabilities := make([]string, 0, 7)
 
 	for _, service := range c.Services {
 		switch service.Kind {
@@ -406,6 +431,9 @@ func (c Config) Capabilities() []string {
 			if service.HasAction("models") {
 				capabilities = appendUnique(capabilities, "inventory.http")
 			}
+			if service.HasAction("load") || service.HasAction("unload") {
+				capabilities = appendUnique(capabilities, "models.control")
+			}
 		case "launchd":
 			if service.HasAction("health") {
 				capabilities = appendUnique(capabilities, "health.launchd")
@@ -415,6 +443,10 @@ func (c Config) Capabilities() []string {
 			}
 		}
 	}
+
+	// Host metrics need no per-service configuration: they describe the Mac the
+	// agent runs on.
+	capabilities = appendUnique(capabilities, "metrics.host")
 
 	return capabilities
 }

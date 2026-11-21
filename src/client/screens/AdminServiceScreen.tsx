@@ -32,6 +32,7 @@ import {
 } from '../components/service/ServiceOverview';
 import { ServiceConnectSection } from '../components/service/ServiceConnect';
 import { LiteLlmGatewaySection } from '../components/service/ServiceGateway';
+import { HostMetricsSection } from '../components/service/ServiceHostMetrics';
 import { LmStudioModelsSection } from '../components/service/ServiceModels';
 import {
     ServiceNotFound,
@@ -383,6 +384,7 @@ export default function AdminServiceScreen({ data }: { data?: ExtensionScreenDat
                                 unavailableMessage={serverUnavailableMessage}
                             />
                         )}
+                        {service.kind === 'agent' && <HostMetricsSection />}
                         {service.kind === 'agent' && <AgentDetailSection service={runtimeService} />}
                         {activeTab === 'overview' && service.kind === 'agent' && !service.api_base_url && (
                             <p className="nlp:rounded-lg nlp:border nlp:border-dashed nlp:border-border nlp:p-3 nlp:text-sm nlp:text-muted-foreground">

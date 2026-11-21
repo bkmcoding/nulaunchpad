@@ -12,9 +12,12 @@ import {
     getAdminLiteLlmModelMap,
     getAdminLmStudioModels,
     getAdminServices,
+    getAgentMetrics,
     getAgentRuntime,
     getServers,
+    loadAdminLmStudioModel,
     refreshAdminServiceHealth,
+    unloadAdminLmStudioModel,
 } from '../src/client/api';
 import { makeServer } from './helpers';
 import { navigateMock } from './sdkMock';
@@ -27,9 +30,12 @@ vi.mock('../src/client/api', () => ({
     getAdminLiteLlmModelMap: vi.fn(),
     getAdminLmStudioModels: vi.fn(),
     getAdminServices: vi.fn(),
+    getAgentMetrics: vi.fn(),
     getAgentRuntime: vi.fn(),
     getServers: vi.fn(),
+    loadAdminLmStudioModel: vi.fn(),
     refreshAdminServiceHealth: vi.fn(),
+    unloadAdminLmStudioModel: vi.fn(),
 }));
 
 const service: AdminService = {
@@ -72,6 +78,19 @@ function renderPage(search: unknown = '') {
 beforeEach(() => {
     vi.mocked(getAdminServices).mockResolvedValue({ services: [service] });
     vi.mocked(getServers).mockResolvedValue([]);
+    vi.mocked(getAgentMetrics).mockResolvedValue({
+        metrics: {
+            host: { os_version: '27.2', cpu_count: 10, uptime_seconds: 7200 },
+            cpu: { usage_percent: 12, load_average: [1, 2, 3] },
+            memory: {
+                total_bytes: 68719476736,
+                used_bytes: 34359738368,
+                used_percent: 50,
+                swap_used_bytes: 0,
+            },
+            gpu: { model: 'Apple M1 Max', utilization_percent: 0, memory_used_bytes: 0 },
+        },
+    });
     vi.mocked(getAgentRuntime).mockResolvedValue({
         host: {
             available: true,

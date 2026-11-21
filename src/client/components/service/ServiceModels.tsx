@@ -1,12 +1,18 @@
 import type { ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Badge } from '@pterodactyl/sdk';
-import { getAdminLiteLlmModelMap, getAdminLmStudioModels } from '../../api';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Badge, Button, httpErrorToHuman, toast } from '@pterodactyl/sdk';
+import {
+    getAdminLiteLlmModelMap,
+    getAdminLmStudioModels,
+    loadAdminLmStudioModel,
+    unloadAdminLmStudioModel,
+} from '../../api';
 import { lmStudioRoutingCoverage } from '../../logic';
 import type { LmStudioRoutingCoverage, Tone } from '../../types';
 import { ServiceSection } from './ServicePrimitives';
 
 export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
+    const queryClient = useQueryClient();
     const inventoryQuery = useQuery({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
         queryFn: () => getAdminLmStudioModels(serviceId),
@@ -19,6 +25,34 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
         staleTime: 60_000,
         retry: false,
     });
+    const refreshInventory = () => queryClient.invalidateQueries({
+        queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
+    });
+    const load = useMutation({
+        mutationFn: (model: string) => loadAdminLmStudioModel(serviceId, model),
+        onSuccess: (result, model) => {
+            if (result.message) {
+                toast.error(result.message);
+            } else {
+                toast.success(`${model} is loaded.`);
+            }
+            void refreshInventory();
+        },
+        onError: (error) => toast.error(httpErrorToHuman(error)),
+    });
+    const unload = useMutation({
+        mutationFn: (instanceId: string) => unloadAdminLmStudioModel(serviceId, instanceId),
+        onSuccess: (result, instanceId) => {
+            if (result.message) {
+                toast.error(result.message);
+            } else {
+                toast.success(`${instanceId} is unloaded.`);
+            }
+            void refreshInventory();
+        },
+        onError: (error) => toast.error(httpErrorToHuman(error)),
+    });
+    const busy = load.isPending || unload.isPending;
     const inventoryModels = inventoryQuery.data?.models ?? [];
     const modelMapEntries = modelMapQuery.data?.models ?? [];
     const inventoryNote = inventoryQuery.isPending
@@ -44,7 +78,8 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
         <>
             <ServiceSection title="LM Studio models">
                 <p className="nlp:text-sm nlp:text-muted-foreground">
-                    Downloaded models and whether LM Studio has them in memory. Read-only.
+                    Downloaded models and whether LM Studio has them in memory. Loading a model
+                    needs LM Studio 0.4.0 or newer.
                 </p>
                 {inventoryNote ? (
                     <p role="status" className="nlp:mt-3 nlp:text-sm nlp:text-muted-foreground">
@@ -55,9 +90,12 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
                         <table className="nlp:w-full nlp:table-fixed nlp:text-left nlp:text-xs">
                             <thead className="nlp:bg-sunken/40 nlp:text-muted-foreground">
                                 <tr>
-                                    <th scope="col" className="nlp:w-[46%] nlp:px-3 nlp:py-2 nlp:font-medium">Model</th>
+                                    <th scope="col" className="nlp:w-[40%] nlp:px-3 nlp:py-2 nlp:font-medium">Model</th>
                                     <th scope="col" className="nlp:w-[16%] nlp:px-3 nlp:py-2 nlp:font-medium">State</th>
                                     <th scope="col" className="nlp:px-3 nlp:py-2 nlp:font-medium">Details</th>
+                                    <th scope="col" className="nlp:w-[16%] nlp:px-3 nlp:py-2 nlp:text-right nlp:font-medium">
+                                        Actions
+                                    </th>
                                 </tr>
                             </thead>
                             <tbody className="nlp:divide-y nlp:divide-border">
@@ -77,6 +115,30 @@ export function LmStudioModelsSection({ serviceId }: { serviceId: number }) {
                                             <td className="nlp:px-3 nlp:py-2 nlp:align-top nlp:text-muted-foreground">
                                                 {model.type}
                                                 {model.quantization ? ` · ${model.quantization}` : ''}
+                                            </td>
+                                            <td className="nlp:px-3 nlp:py-2 nlp:text-right nlp:align-top">
+                                                {loaded ? (
+                                                    <Button
+                                                        isSecondary
+                                                        size="xsmall"
+                                                        type="button"
+                                                        aria-label={`Unload ${model.id}`}
+                                                        disabled={busy}
+                                                        onClick={() => unload.mutate(model.id)}
+                                                    >
+                                                        Unload
+                                                    </Button>
+                                                ) : (
+                                                    <Button
+                                                        size="xsmall"
+                                                        type="button"
+                                                        aria-label={`Load ${model.id}`}
+                                                        disabled={busy}
+                                                        onClick={() => load.mutate(model.id)}
+                                                    >
+                                                        Load
+                                                    </Button>
+                                                )}
                                             </td>
                                         </tr>
                                     );

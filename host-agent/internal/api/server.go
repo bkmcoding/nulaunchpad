@@ -18,12 +18,13 @@ import (
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/health"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/inventory"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/metrics"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
 )
 
 const (
-	APIVersion            = "1.1"
-	AgentVersion          = "0.3.0"
+	APIVersion            = "1.2"
+	AgentVersion          = "0.4.0"
 	SigningRevision       = 2
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second
@@ -31,7 +32,7 @@ const (
 )
 
 var (
-	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop|models)$`)
+	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop|models|models/load|models/unload)$`)
 	operationPath = regexp.MustCompile(`^/v1/operations/(op_[A-Za-z0-9_-]{20,64})$`)
 )
 
@@ -43,6 +44,7 @@ type Server struct {
 	Launchd   launchd.Provider
 	Probe     health.Probe
 	Inventory inventory.Source
+	Metrics   *metrics.Sampler
 	StartedAt time.Time
 	Now       func() time.Time
 	UID       int
@@ -65,6 +67,7 @@ func New(cfg config.Config, keys map[string][]byte, replay auth.Replay, auditor 
 		Launchd:          launchd.Provider{UID: uid, Runner: launchd.ExecRunner{UID: uid}},
 		Probe:            health.NewProbe(),
 		Inventory:        inventory.NewSource(),
+		Metrics:          metrics.NewSampler(),
 		StartedAt:        time.Now().UTC(),
 		Now:              time.Now,
 		UID:              uid,
@@ -110,13 +113,15 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, status, code, message := readBody(r)
+	allowBody := route.action == "models/load" || route.action == "models/unload"
+	body, status, code, message := readBody(r, allowBody)
 	if status != 0 {
 		s.writeError(w, requestID, status, code, message)
 		return
 	}
 
-	control := route.action == "start" || route.action == "stop"
+	control := route.action == "start" || route.action == "stop" ||
+		route.action == "models/load" || route.action == "models/unload"
 	verifier := auth.Verifier{Keys: s.Keys, Replay: s.Replay, Now: s.Now}
 	verified, err := verifier.Verify(r.Method, r.URL.RequestURI(), r.Header, body, auth.VerifyOptions{Control: control})
 	if err != nil {
@@ -129,6 +134,12 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, verified.RequestID, http.StatusOK, s.host())
 	case path == "/v1/services" && r.Method == http.MethodGet:
 		s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{"services": s.services()})
+	case path == "/v1/host/metrics" && r.Method == http.MethodGet:
+		s.hostMetrics(w, r, verified)
+	case route.serviceID != "" && route.action == "models/load":
+		s.modelControl(w, r, verified, route.serviceID, "load", body)
+	case route.serviceID != "" && route.action == "models/unload":
+		s.modelControl(w, r, verified, route.serviceID, "unload", body)
 	case route.operationID != "" && r.Method == http.MethodGet:
 		s.operation(w, verified, route.operationID)
 	case route.serviceID != "" && route.action == "health":
@@ -154,6 +165,8 @@ func (s *Server) matchRoute(path string) (routeMatch, bool) {
 	case "/v1/host":
 		return routeMatch{methods: []string{http.MethodGet}}, true
 	case "/v1/services":
+		return routeMatch{methods: []string{http.MethodGet}}, true
+	case "/v1/host/metrics":
 		return routeMatch{methods: []string{http.MethodGet}}, true
 	}
 
@@ -286,6 +299,94 @@ func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID 
 		"service_id":  service.ID,
 		"result":      result,
 		"model_count": len(models),
+	})
+}
+
+// modelControl loads or unloads one LM Studio model through the configured
+// http service. The identifier arrives in a JSON body and is posted to LM
+// Studio's fixed v1 paths, so the agent never becomes a general proxy.
+func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified auth.Context, serviceID, action string, body []byte) {
+	service, ok := s.service(serviceID)
+	if !ok {
+		s.writeError(w, verified.RequestID, http.StatusNotFound, "service_not_found", "The requested service is not configured.")
+		return
+	}
+
+	if !service.HasAction(action) || service.Models == nil {
+		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model load or unload requests.")
+		return
+	}
+
+	var payload struct {
+		Model      string `json:"model"`
+		InstanceID string `json:"instance_id"`
+	}
+	if len(body) == 0 || json.Unmarshal(body, &payload) != nil {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "The request body must be a JSON object naming a model or instance.")
+		return
+	}
+
+	identifier := inventory.Identifier(payload.Model)
+	if action == "unload" {
+		identifier = inventory.Identifier(payload.InstanceID)
+	}
+	if identifier == "" {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_model", "The model or instance identifier is not valid.")
+		return
+	}
+
+	timeout := time.Duration(service.Models.EffectiveLoadTimeoutMS())*time.Millisecond + 5*time.Second
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	// Loading a large model outlives the server's normal write deadline.
+	// Extend it for this request only instead of relaxing it everywhere.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout))
+
+	var result inventory.ControlResult
+	var message string
+	if action == "load" {
+		result, message = s.Inventory.Load(ctx, *service.Models, identifier)
+	} else {
+		result, message = s.Inventory.Unload(ctx, *service.Models, identifier)
+	}
+
+	if message != "" {
+		status := http.StatusBadGateway
+		code := "upstream_error"
+		if ctx.Err() != nil {
+			status = http.StatusGatewayTimeout
+			code = "upstream_timeout"
+		}
+
+		s.Audit.Write("model_control", map[string]any{
+			"request_id": verified.RequestID,
+			"key_id":     verified.KeyID,
+			"service_id": service.ID,
+			"action":     action,
+			"result":     "error",
+			"error_code": code,
+		})
+		s.writeError(w, verified.RequestID, status, code, message)
+		return
+	}
+
+	s.writeJSON(w, verified.RequestID, http.StatusOK, result)
+
+	s.Audit.Write("model_control", map[string]any{
+		"request_id": verified.RequestID,
+		"key_id":     verified.KeyID,
+		"service_id": service.ID,
+		"action":     action,
+		"result":     "ok",
+	})
+}
+
+// hostMetrics returns one cached reading of the Mac's CPU, memory and GPU.
+// Reads are not audited: the Panel polls this while a page is open.
+func (s *Server) hostMetrics(w http.ResponseWriter, r *http.Request, verified auth.Context) {
+	s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{
+		"metrics": s.Metrics.Sample(r.Context()),
 	})
 }
 
@@ -842,7 +943,7 @@ func (s *Server) service(id string) (config.Service, bool) {
 	return config.Service{}, false
 }
 
-func readBody(r *http.Request) ([]byte, int, string, string) {
+func readBody(r *http.Request, allowBody bool) ([]byte, int, string, string) {
 	if r.ContentLength > maxRequestBody {
 		return nil, http.StatusRequestEntityTooLarge, "payload_too_large", "The request body is too large."
 	}
@@ -857,7 +958,7 @@ func readBody(r *http.Request) ([]byte, int, string, string) {
 		return nil, http.StatusRequestEntityTooLarge, "payload_too_large", "The request body is too large."
 	}
 
-	if len(body) != 0 {
+	if len(body) != 0 && !allowBody {
 		return nil, http.StatusBadRequest, "invalid_request", "This endpoint requires an empty request body."
 	}
 

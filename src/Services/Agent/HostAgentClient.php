@@ -55,6 +55,35 @@ final class HostAgentClient implements AgentInventoryClient
         return $this->get('/v1/services/' . $serviceId . '/models');
     }
 
+    /**
+     * Read CPU, memory and GPU load from the Mac the agent runs on.
+     *
+     * @return array<string, mixed>
+     */
+    public function hostMetrics(): array
+    {
+        return $this->get('/v1/host/metrics');
+    }
+
+    /**
+     * Ask the agent to load one LM Studio model into memory. The identifier
+     * travels in the signed JSON body, never in the URL.
+     *
+     * @return array<string, mixed>
+     */
+    public function loadModel(string $serviceId, string $model): array
+    {
+        return $this->modelControl($serviceId, 'load', ['model' => $this->identifier($model)]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function unloadModel(string $serviceId, string $instanceId): array
+    {
+        return $this->modelControl($serviceId, 'unload', ['instance_id' => $this->identifier($instanceId)]);
+    }
+
     public function start(string $serviceId, string $idempotencyKey, string $requestId): AgentOperation
     {
         return $this->control($serviceId, 'start', $idempotencyKey, $requestId);
@@ -77,6 +106,38 @@ final class HostAgentClient implements AgentInventoryClient
         $response = $this->request('GET', '/v1/operations/' . $operationId, '', $requestId, false);
 
         return AgentOperation::fromPayload($response['operation'] ?? []);
+    }
+
+    /**
+     * @param array<string, string> $payload
+     * @return array<string, mixed>
+     */
+    private function modelControl(string $serviceId, string $action, array $payload): array
+    {
+        $this->assertServiceId($serviceId);
+
+        $body = json_encode($payload, JSON_THROW_ON_ERROR);
+
+        return $this->request(
+            'POST',
+            '/v1/services/' . $serviceId . '/models/' . $action,
+            HostAgentSigner::requestId(),
+            null,
+            true,
+            $body,
+            $this->config->modelLoadTimeoutMs,
+        );
+    }
+
+    private function identifier(string $value): string
+    {
+        $value = trim($value);
+
+        if ($value === '' || mb_strlen($value) > 200 || preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
+            throw new AgentException('invalid_model', 'The model or instance identifier is not valid.', 422);
+        }
+
+        return $value;
     }
 
     private function control(string $serviceId, string $action, string $idempotencyKey, string $requestId): AgentOperation
@@ -150,12 +211,13 @@ final class HostAgentClient implements AgentInventoryClient
         string $idempotencyKey = '',
         ?string $requestId = null,
         bool $control = false,
+        string $body = '',
+        ?int $timeoutMs = null,
     ): array {
         $this->config->assertUsable();
         $requestId ??= HostAgentSigner::requestId();
         $nonce = HostAgentSigner::nonce();
         $timestamp = (string) time();
-        $body = '';
         $signature = HostAgentSigner::sign(
             $method,
             $path,
@@ -178,6 +240,9 @@ final class HostAgentClient implements AgentInventoryClient
         if ($idempotencyKey !== '') {
             $headers['Idempotency-Key'] = $idempotencyKey;
         }
+        if ($body !== '') {
+            $headers['Content-Type'] = 'application/json';
+        }
 
         try {
             $response = $this->transport->send(
@@ -185,7 +250,7 @@ final class HostAgentClient implements AgentInventoryClient
                 $this->config->url($path),
                 $headers,
                 $body,
-                $this->config->timeoutMs,
+                $timeoutMs ?? $this->config->timeoutMs,
                 $this->config->maxResponseBytes,
             );
         } catch (AgentException $exception) {

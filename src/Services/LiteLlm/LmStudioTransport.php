@@ -9,4 +9,14 @@ interface LmStudioTransport
      * unauthenticated by default, so no credential is sent.
      */
     public function getInventory(string $baseUrl): LiteLlmResponse;
+
+    /**
+     * Load one downloaded model into memory (LM Studio 0.4.0 or newer).
+     */
+    public function loadModel(string $baseUrl, string $model): LiteLlmResponse;
+
+    /**
+     * Remove one loaded model instance from memory.
+     */
+    public function unloadModel(string $baseUrl, string $instanceId): LiteLlmResponse;
 }

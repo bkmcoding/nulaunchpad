@@ -7,6 +7,7 @@ import { AccessKeysSection } from '../src/client/components/AccessKeysSection';
 import { ComfyUiAccessKeysSection } from '../src/client/components/ComfyUiAccessKeysSection';
 import { ServiceConnectSection } from '../src/client/components/service/ServiceConnect';
 import { LiteLlmGatewaySection } from '../src/client/components/service/ServiceGateway';
+import { HostMetricsSection } from '../src/client/components/service/ServiceHostMetrics';
 import { LmStudioModelsSection } from '../src/client/components/service/ServiceModels';
 import {
     ServerDetailSection,
@@ -25,8 +26,11 @@ import {
     getAdminLiteLlmKeys,
     getAdminLiteLlmModelMap,
     getAdminLmStudioModels,
+    getAgentMetrics,
+    loadAdminLmStudioModel,
     revokeAdminAccessKey,
     revokeAdminLiteLlmKey,
+    unloadAdminLmStudioModel,
 } from '../src/client/api';
 import { makeServer } from './helpers';
 
@@ -43,6 +47,9 @@ vi.mock('../src/client/api', async (importOriginal) => {
         getAdminAccessKeys: vi.fn(),
         createAdminAccessKey: vi.fn(),
         revokeAdminAccessKey: vi.fn(),
+        getAgentMetrics: vi.fn(),
+        loadAdminLmStudioModel: vi.fn(),
+        unloadAdminLmStudioModel: vi.fn(),
     };
 });
 
@@ -155,6 +162,41 @@ beforeEach(() => {
     });
     vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({ message: null, models: [] });
     vi.mocked(getAdminLmStudioModels).mockResolvedValue({ message: null, models: [] });
+    vi.mocked(loadAdminLmStudioModel).mockResolvedValue({
+        message: null,
+        model: 'local-llm',
+        status: 'loaded',
+        instance_id: 'local-llm',
+        load_time_seconds: 4.2,
+    });
+    vi.mocked(unloadAdminLmStudioModel).mockResolvedValue({
+        message: null,
+        model: 'local-llm',
+        status: 'unloaded',
+        instance_id: 'local-llm',
+        load_time_seconds: null,
+    });
+    vi.mocked(getAgentMetrics).mockResolvedValue({
+        metrics: {
+            host: {
+                os_version: '27.2',
+                cpu_count: 10,
+                uptime_seconds: 90_000,
+            },
+            cpu: { usage_percent: 22, load_average: [3.15, 4.6, 3.8] },
+            memory: {
+                total_bytes: 68719476736,
+                used_bytes: 34359738368,
+                used_percent: 50,
+                swap_used_bytes: 2147483648,
+            },
+            gpu: {
+                model: 'Apple M1 Max',
+                utilization_percent: 18,
+                memory_used_bytes: 1073741824,
+            },
+        },
+    });
     vi.mocked(createAdminLiteLlmKey).mockResolvedValue({
         key: 'sk-test-onetime',
         access_key: liteLlmKey,
@@ -443,6 +485,87 @@ describe('service page sections', () => {
             'The LiteLLM alias-to-upstream map could not be read, so routing coverage is unavailable.'
         )).toBeInTheDocument();
         expect(screen.queryByText('Routing coverage')).not.toBeInTheDocument();
+    });
+
+    it('loads a downloaded model on demand and refreshes the inventory', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4' }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm');
+        });
+        await waitFor(() => {
+            expect(getAdminLmStudioModels).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    it('unloads a loaded model from the inventory table', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4' }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Unload local-llm' }));
+
+        await waitFor(() => {
+            expect(unloadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm');
+        });
+    });
+
+    it('surfaces a load failure without claiming the model is in memory', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: null }],
+        });
+        vi.mocked(loadAdminLmStudioModel).mockResolvedValue({
+            message: 'LM Studio does not support model load or unload requests. Update LM Studio to 0.4.0 or newer.',
+            model: null,
+            status: null,
+            instance_id: null,
+            load_time_seconds: null,
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalled();
+        });
+        expect(await screen.findByText('Not loaded')).toBeInTheDocument();
+    });
+
+    it('renders CPU, memory and GPU load for the host agent Mac', async () => {
+        renderSection(<HostMetricsSection />);
+
+        expect(await screen.findByText('22.0%')).toBeInTheDocument();
+        expect(screen.getByText('50.0%')).toBeInTheDocument();
+        expect(screen.getByText('18.0%')).toBeInTheDocument();
+        expect(screen.getByText(/Load average 3.15 \/ 4.60 \/ 3.80/)).toBeInTheDocument();
+        expect(screen.getByText(/32.0 GiB of 64.0 GiB used/)).toBeInTheDocument();
+        expect(screen.getByText(/1.00 GiB GPU memory/)).toBeInTheDocument();
+        expect(screen.getByText(/Apple M1 Max/)).toBeInTheDocument();
+        expect(screen.getByText(/up 1d 1h/)).toBeInTheDocument();
+    });
+
+    it('explains unavailable host metrics instead of showing zero load', async () => {
+        vi.mocked(getAgentMetrics).mockRejectedValue(new Error('agent disabled'));
+
+        renderSection(<HostMetricsSection />);
+
+        expect(await screen.findByText(/Host metrics are unavailable/)).toBeInTheDocument();
+        expect(screen.queryByText('0.0%')).not.toBeInTheDocument();
     });
 
     it('does not report missing gateway aliases on the Access tab while models load', () => {

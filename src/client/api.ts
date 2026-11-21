@@ -12,6 +12,7 @@ import type {
     AgentDiscoveryResponse,
     AgentRuntimeResponse,
     HealthResponse,
+    HostMetricsResponse,
     LaunchpadCatalog,
     LiteLlmCreateKeyPayload,
     LiteLlmCreateKeyResponse,
@@ -19,6 +20,7 @@ import type {
     LiteLlmKeysResponse,
     LiteLlmModelMap,
     LmStudioInventory,
+    LmStudioModelControl,
     ServerListResponse,
 } from './types';
 
@@ -159,6 +161,38 @@ export async function getAdminLiteLlmModelMap(serviceId: number): Promise<LiteLl
 export async function getAdminLmStudioModels(serviceId: number): Promise<LmStudioInventory> {
     const { data } = await http.get<LmStudioInventory>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models`
+    );
+
+    return data;
+}
+
+export async function loadAdminLmStudioModel(
+    serviceId: number,
+    model: string
+): Promise<LmStudioModelControl> {
+    const { data } = await http.post<LmStudioModelControl>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/load`,
+        { model }
+    );
+
+    return data;
+}
+
+export async function unloadAdminLmStudioModel(
+    serviceId: number,
+    instanceId: string
+): Promise<LmStudioModelControl> {
+    const { data } = await http.post<LmStudioModelControl>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/unload`,
+        { instance_id: instanceId }
+    );
+
+    return data;
+}
+
+export async function getAgentMetrics(): Promise<HostMetricsResponse> {
+    const { data } = await http.get<HostMetricsResponse>(
+        '/api/admin/extensions/nulaunchpad/agent/metrics'
     );
 
     return data;

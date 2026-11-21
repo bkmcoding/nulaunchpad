@@ -106,7 +106,7 @@ class NuLaunchpadProvider extends ExtensionProvider
                 ['nullable', 'string', 'regex:/^[a-z0-9][a-z0-9-]{0,63}$/']
             )
                 ->label('LM Studio agent service ID')
-                ->help('Host agent service ID with the read-only models action. When set, Details reads the inventory through the signed agent and LM Studio can stay bound to 127.0.0.1. Leave empty to read lmstudio_base_url directly.')
+                ->help('Host agent service ID with the models action. When set, Details reads the inventory and loads or unloads models through the signed agent, so LM Studio can stay bound to 127.0.0.1. Leave empty to read lmstudio_base_url directly.')
                 ->field('text'),
 
             ExtensionSettingDefinition::make(
@@ -237,6 +237,16 @@ class NuLaunchpadProvider extends ExtensionProvider
             )
                 ->label('Host agent response limit (bytes)')
                 ->help('Maximum accepted JSON response from the host agent.')
+                ->field('number'),
+
+            ExtensionSettingDefinition::make(
+                'agent_model_load_timeout_ms',
+                'agent_model_load_timeout_ms',
+                180000,
+                ['required', 'integer', 'min:10000', 'max:600000']
+            )
+                ->label('Host agent model load timeout (ms)')
+                ->help('Maximum time the browser waits for a model load. Keep it below the Panel web server\'s limits (nginx fastcgi_read_timeout, PHP-FPM request_terminate_timeout, and any proxy read timeout), or the request is cut and the UI reports a failure while LM Studio keeps loading; refresh the Models tab to see the real state.')
                 ->field('number'),
         ]));
     }

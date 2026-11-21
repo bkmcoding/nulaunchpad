@@ -228,6 +228,41 @@ export interface LmStudioInventory {
     models: LmStudioModel[];
 }
 
+export interface LmStudioModelControl {
+    message: string | null;
+    model: string | null;
+    status: string | null;
+    instance_id: string | null;
+    load_time_seconds: number | null;
+}
+
+export interface HostMetrics {
+    host: {
+        os_version?: string;
+        cpu_count: number;
+        uptime_seconds?: number | null;
+    };
+    cpu: {
+        usage_percent: number | null;
+        load_average?: number[];
+    };
+    memory: {
+        total_bytes: number | null;
+        used_bytes: number | null;
+        used_percent: number | null;
+        swap_used_bytes: number | null;
+    };
+    gpu: {
+        model?: string;
+        utilization_percent: number | null;
+        memory_used_bytes: number | null;
+    };
+}
+
+export interface HostMetricsResponse {
+    metrics: HostMetrics;
+}
+
 export interface LmStudioRoutedModel {
     model: LmStudioModel;
     aliases: string[];

@@ -9,11 +9,13 @@ use NuLaunchpad\Http\Controllers\Admin\LaunchpadServiceController;
 use NuLaunchpad\Http\Controllers\Admin\LiteLlmController;
 use NuLaunchpad\Http\Controllers\Admin\LiteLlmKeyController;
 use NuLaunchpad\Http\Controllers\Admin\LiteLlmModelMapController;
+use NuLaunchpad\Http\Controllers\Admin\LmStudioModelsController;
 use NuLaunchpad\Http\Controllers\Admin\ServiceHealthController;
 
 Route::get('/services', [LaunchpadServiceController::class, 'index']);
 Route::get('/services/{service}/litellm', LiteLlmController::class);
 Route::get('/services/{service}/model-map', LiteLlmModelMapController::class);
+Route::get('/services/{service}/lmstudio-models', LmStudioModelsController::class);
 Route::get('/services/{service}/keys', [LiteLlmKeyController::class, 'index']);
 Route::post('/services/{service}/keys', [LiteLlmKeyController::class, 'store']);
 Route::delete('/services/{service}/keys/{alias}', [LiteLlmKeyController::class, 'destroy']);

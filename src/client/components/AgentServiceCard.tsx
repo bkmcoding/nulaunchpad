@@ -1,4 +1,4 @@
-import { Badge, Button, NamedIcon } from '@pterodactyl/sdk';
+import { Badge, Button, NamedIcon, PanelLink } from '@pterodactyl/sdk';
 import { Bot, Info } from 'lucide-react';
 import { agentStateLabel, agentStateTone } from '../logic';
 import type { HealthResult, LaunchpadService } from '../types';
@@ -26,7 +26,16 @@ export function AgentServiceCard({
                     />
                 </span>
                 <span className="nlp:min-w-0 nlp:flex-1">
-                    <span className="nlp:block nlp:truncate nlp:font-medium">{service.label}</span>
+                    <PanelLink
+                        destination={{
+                            extension: 'nulaunchpad',
+                            screen: 'launchpad-service',
+                            params: { service: String(service.id) },
+                        }}
+                        className="nlp:block nlp:truncate nlp:font-medium nlp:hover:underline nlp:hover:underline-offset-4"
+                    >
+                        {service.label}
+                    </PanelLink>
                     <span className="nlp:mt-0.5 nlp:block nlp:truncate nlp:text-xs nlp:text-muted-foreground">
                         {service.group_label || 'Host agent'} · launchd
                     </span>

@@ -4,7 +4,9 @@ namespace NuLaunchpad\Services\Agent;
 
 final class AgentDiscoveryService
 {
-    private const ACTIONS = ['health', 'start', 'stop'];
+    // Retain the inventory capability so a models-only service is not dropped
+    // from the catalog; the presenter surfaces only user-facing actions.
+    private const ACTIONS = ['health', 'start', 'stop', 'models'];
     private const STATES = ['running', 'starting', 'stopping', 'stopped', 'unknown', 'error'];
 
     /**

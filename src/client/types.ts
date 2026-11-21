@@ -1,4 +1,4 @@
-import type { SdkServer, SdkServerResources } from '@pterodactyl/sdk';
+import type { SdkServer } from '@pterodactyl/sdk';
 
 export type ServiceKind = 'link' | 'pterodactyl' | 'agent';
 export type ApiAuthMode = 'none' | 'cloudflare_access_caddy_basic';
@@ -102,6 +102,11 @@ export interface ServerListResponse {
     };
 }
 
+export interface BlockingKeyCounts {
+    litellm: number;
+    access: number;
+}
+
 export interface AdminService extends LaunchpadService {
     is_visible: boolean;
     health_url: string | null;
@@ -109,6 +114,7 @@ export interface AdminService extends LaunchpadService {
     agent_service_id?: string | null;
     api_key_set?: boolean;
     api_key_masked?: string | null;
+    blocking_keys?: BlockingKeyCounts;
 }
 
 export interface AdminCatalog {
@@ -210,6 +216,36 @@ export interface LiteLlmModelMap {
     models: LiteLlmModelMapEntry[];
 }
 
+export interface LmStudioModel {
+    id: string;
+    type: string;
+    state: string;
+    quantization: string | null;
+}
+
+export interface LmStudioInventory {
+    message: string | null;
+    models: LmStudioModel[];
+}
+
+export interface LmStudioRoutedModel {
+    model: LmStudioModel;
+    aliases: string[];
+}
+
+export interface LmStudioMissingRoute {
+    upstream: string;
+    aliases: string[];
+}
+
+export interface LmStudioRoutingCoverage {
+    routed: LmStudioRoutedModel[];
+    unrouted: LmStudioModel[];
+    unroutedEmbeddings: LmStudioModel[];
+    missing: LmStudioMissingRoute[];
+    unmappedRoutes: number;
+}
+
 export interface LiteLlmDetailsResponse {
     checked_at: string;
     gateway: {
@@ -297,5 +333,3 @@ export interface CreateAccessKeyPayload {
     label: string;
     duration: string | null;
 }
-
-export type ResourcesByUuid = Record<string, SdkServerResources | undefined>;

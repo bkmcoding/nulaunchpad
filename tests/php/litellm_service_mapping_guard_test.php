@@ -142,6 +142,11 @@ namespace NuLaunchpad\Models {
                 {
                     return LiteLlmAccessKey::$hasActive;
                 }
+
+                public function count(): int
+                {
+                    return LiteLlmAccessKey::$hasActive ? 1 : 0;
+                }
             };
         }
     }
@@ -166,6 +171,11 @@ namespace NuLaunchpad\Models {
                 public function exists(): bool
                 {
                     return AccessKey::$hasActive;
+                }
+
+                public function count(): int
+                {
+                    return AccessKey::$hasActive ? 1 : 0;
                 }
             };
         }
@@ -254,6 +264,9 @@ namespace {
         assertSame(200, $response->getStatusCode());
         assertSame(true, $service->updated);
         assertSame('Renamed LiteLLM', $service->label);
+        $data = $response->getData(true);
+        assertSame(1, $data['service']['blocking_keys']['litellm'] ?? null);
+        assertSame(0, $data['service']['blocking_keys']['access'] ?? null);
     });
 
     test('changing the mapping is refused while active non-LiteLLM access keys exist', function (): void {

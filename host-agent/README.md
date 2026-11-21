@@ -9,11 +9,17 @@ and start/stop for existing allowlisted per-user LaunchAgents.
 - HMAC-SHA256 verification with the contract 1.1 / wire revision 2 canonical
   string.
 - Persistent nonce file so a restart does not re-accept a replayed request.
-- Allowlisted `http` health services and `launchd` services with explicit
-  `health`, `start`, and/or `stop` actions. HTTP services cannot be controlled.
+- Allowlisted `http` services and `launchd` services with explicit `health`,
+  `models`, `start`, and/or `stop` actions. HTTP services cannot be controlled.
+- A models-only `http` service may omit `[services.health]`; the `health`
+  action still requires a valid health block.
+- An opt-in read-only `models` action for `http` services. It only calls the
+  configured `/api/v0/models` path, returns allowlisted fields (`id`, `type`,
+  `state`, `quantization`), and advertises `inventory.http` in `/v1/host`. It
+  sends no credential, so the target must accept unauthenticated reads.
 - `GET /v1/host`, `GET /v1/services`, `POST /v1/services/{id}/health`,
-  `POST /v1/services/{id}/start`, `POST /v1/services/{id}/stop`, and
-  `GET /v1/operations/{id}`.
+  `GET /v1/services/{id}/models`, `POST /v1/services/{id}/start`,
+  `POST /v1/services/{id}/stop`, and `GET /v1/operations/{id}`.
 - A durable file-backed operation/idempotency store, per-service lock, strict
   pre-dispatch audit, launchd bootstrap/kickstart/bootout, a 30-second operation
   deadline, and restart recovery (`running` becomes terminal `unknown`, never
@@ -42,6 +48,9 @@ the operation file directory, the audit directory, and each key file as the
 service user. A key file contains
 unpadded base64url secret material without a trailing newline and must contain
 at least 32 decoded bytes.
+
+Service IDs are unique. When a launchd entry already uses `lmstudio`, give the
+inventory entry a distinct ID such as `lmstudio-inventory`.
 
 The agent binds to one explicit private or loopback address. Do not bind
 `0.0.0.0` or expose it to the public internet. It does not enable CORS and the

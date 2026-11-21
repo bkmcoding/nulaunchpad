@@ -1,7 +1,9 @@
 import { http } from '@pterodactyl/sdk';
+import type { SdkServer } from '@pterodactyl/sdk';
 import type {
     AccessKeysResponse,
     AdminCatalog,
+    AdminService,
     AdminServicePayload,
     CreateAccessKeyPayload,
     CreateAccessKeyResponse,
@@ -16,6 +18,7 @@ import type {
     LiteLlmDetailsResponse,
     LiteLlmKeysResponse,
     LiteLlmModelMap,
+    LmStudioInventory,
     ServerListResponse,
 } from './types';
 
@@ -42,15 +45,50 @@ export async function refreshAdminServiceHealth(id: number): Promise<HealthRespo
     return data;
 }
 
-export async function getServers(includeAdminServers: boolean): Promise<ServerListResponse> {
-    const { data } = await http.get<ServerListResponse>('/api/client', {
-        params: {
-            per_page: 100,
-            ...(includeAdminServers ? { type: 'admin-all' } : {}),
-        },
-    });
+const SERVER_PAGE_SIZE = 100;
 
-    return data;
+/**
+ * Pterodactyl paginates the client server index. Read every page so a
+ * Pterodactyl Launchpad entry is never hidden just because its server falls
+ * beyond the first page.
+ */
+export async function getServers(includeAdminServers: boolean): Promise<SdkServer[]> {
+    const params = (page: number) => ({
+        page,
+        per_page: SERVER_PAGE_SIZE,
+        ...(includeAdminServers ? { type: 'admin-all' } : {}),
+    });
+    const first = await http.get<ServerListResponse>('/api/client', { params: params(1) });
+    const firstPage = first.data;
+    const pagination = firstPage.meta?.pagination;
+    const totalPages = pagination?.total_pages;
+
+    if (typeof totalPages !== 'number'
+        || !Number.isSafeInteger(totalPages)
+        || totalPages <= 1) {
+        return firstPage.data;
+    }
+
+    const pages = [firstPage.data];
+    for (let page = 2; page <= totalPages; page += 1) {
+        const { data } = await http.get<ServerListResponse>('/api/client', {
+            params: params(page),
+        });
+        pages.push(data.data);
+    }
+
+    // A server list can change between page requests; keep the first occurrence
+    // of each UUID so the merged list cannot render a duplicate entry.
+    const seen = new Set<string>();
+
+    return pages.flat().filter((server) => {
+        const uuid = server.attributes.uuid;
+        if (seen.has(uuid)) {
+            return false;
+        }
+        seen.add(uuid);
+        return true;
+    });
 }
 
 export async function sendPower(serverUuid: string, signal: 'start' | 'stop'): Promise<void> {
@@ -63,12 +101,22 @@ export async function getAdminServices(): Promise<AdminCatalog> {
     return data;
 }
 
-export async function createAdminService(payload: AdminServicePayload): Promise<void> {
-    await http.post('/api/admin/extensions/nulaunchpad/services', payload);
+export async function createAdminService(payload: AdminServicePayload): Promise<AdminService> {
+    const { data } = await http.post<{ service: AdminService }>(
+        '/api/admin/extensions/nulaunchpad/services',
+        payload
+    );
+
+    return data.service;
 }
 
-export async function updateAdminService(id: number, payload: AdminServicePayload): Promise<void> {
-    await http.put(`/api/admin/extensions/nulaunchpad/services/${id}`, payload);
+export async function updateAdminService(id: number, payload: AdminServicePayload): Promise<AdminService> {
+    const { data } = await http.put<{ service: AdminService }>(
+        `/api/admin/extensions/nulaunchpad/services/${id}`,
+        payload
+    );
+
+    return data.service;
 }
 
 export async function deleteAdminService(id: number): Promise<void> {
@@ -103,6 +151,14 @@ export async function getAdminLiteLlmDetails(serviceId: number): Promise<LiteLlm
 export async function getAdminLiteLlmModelMap(serviceId: number): Promise<LiteLlmModelMap> {
     const { data } = await http.get<LiteLlmModelMap>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/model-map`
+    );
+
+    return data;
+}
+
+export async function getAdminLmStudioModels(serviceId: number): Promise<LmStudioInventory> {
+    const { data } = await http.get<LmStudioInventory>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models`
     );
 
     return data;

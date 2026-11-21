@@ -8,6 +8,7 @@ require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentSigner.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentConfig.php';
 require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
+require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentClient.php';
 require __DIR__.'/../../src/Services/Agent/AgentDiscoveryService.php';
 
@@ -126,14 +127,24 @@ $discoveryTransport = new class([
         'capabilities' => ['health.http'],
     ], JSON_THROW_ON_ERROR),
     json_encode([
-        'services' => [[
-            'id' => 'llm',
-            'name' => 'Local LLM',
-            'kind' => 'launchd',
-            'actions' => ['health', 'start'],
-            'state' => 'unknown',
-            'last_health' => null,
-        ]],
+        'services' => [
+            [
+                'id' => 'llm',
+                'name' => 'Local LLM',
+                'kind' => 'launchd',
+                'actions' => ['health', 'start'],
+                'state' => 'unknown',
+                'last_health' => null,
+            ],
+            [
+                'id' => 'lmstudio',
+                'name' => 'LM Studio',
+                'kind' => 'http',
+                'actions' => ['models'],
+                'state' => 'unknown',
+                'last_health' => null,
+            ],
+        ],
     ], JSON_THROW_ON_ERROR),
 ]) implements AgentTransport {
     /** @var list<string> */
@@ -159,6 +170,94 @@ $discoveryTransport = new class([
 $discovery = (new AgentDiscoveryService())->discover(new HostAgentClient($config, $discoveryTransport));
 $assert($discovery['services'][0]['actions'] === ['health', 'start'], 'discovery did not retain control actions');
 $assert($discovery['services'][0]['id'] === 'llm', 'discovery did not return the LLM service');
+$assert($discovery['services'][1]['id'] === 'lmstudio', 'discovery dropped a models-only service');
+$assert($discovery['services'][1]['actions'] === ['models'], 'discovery did not retain the models action');
+
+$modelsBody = json_encode([
+    'service_id' => 'lmstudio',
+    'message' => null,
+    'models' => [[
+        'id' => 'google/gemma-4-e4b',
+        'type' => 'vlm',
+        'state' => 'not-loaded',
+        'quantization' => '8bit',
+    ]],
+], JSON_THROW_ON_ERROR);
+
+$modelsTransport = new class($modelsBody) implements AgentTransport {
+    /** @var list<array{method: string, url: string, headers: array<string, string>, body: string}> */
+    public array $requests = [];
+
+    public function __construct(private readonly string $body)
+    {
+    }
+
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        $this->requests[] = compact('method', 'url', 'headers', 'body');
+
+        return new AgentResponse(200, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], $this->body);
+    }
+};
+
+$inventory = (new HostAgentClient($config, $modelsTransport))->models('lmstudio');
+$modelsRequest = $modelsTransport->requests[0];
+$modelsPath = parse_url($modelsRequest['url'], PHP_URL_PATH);
+
+$assert($modelsRequest['method'] === 'GET', 'models request was not a GET');
+$assert($modelsPath === '/v1/services/lmstudio/models', 'models request target was '.$modelsPath);
+$assert(
+    $modelsRequest['url'] === 'https://agent.test/v1/services/lmstudio/models',
+    'models request URL was '.$modelsRequest['url'],
+);
+$assert($modelsRequest['body'] === '', 'models request sent a body');
+$assert(! isset($modelsRequest['headers']['Idempotency-Key']), 'models request included an idempotency header');
+$assert(
+    $modelsRequest['headers']['X-NLP-Signature'] === HostAgentSigner::sign(
+        $modelsRequest['method'],
+        $modelsPath,
+        'nlp-test-1',
+        $modelsRequest['headers']['X-NLP-Timestamp'],
+        $modelsRequest['headers']['X-NLP-Nonce'],
+        $modelsRequest['headers']['X-NLP-Request-Id'],
+        '',
+        '',
+        $secret,
+    ),
+    'models signature does not match the request',
+);
+$assert($inventory['service_id'] === 'lmstudio', 'models response lost the service ID');
+$assert($inventory['message'] === null, 'models response lost the null message');
+$assert($inventory['models'][0]['id'] === 'google/gemma-4-e4b', 'models response lost the model ID');
+$assert($inventory['models'][0]['state'] === 'not-loaded', 'models response lost the load state');
+
+$modelsErrorTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(404, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode([
+            'error' => [
+                'code' => 'service_not_found',
+                'message' => 'missing',
+                'request_id' => $headers['X-NLP-Request-Id'],
+            ],
+        ], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($config, $modelsErrorTransport))->models('lmstudio');
+    $failures[] = 'a missing models service was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'agent_not_found', 'models 404 did not map to agent_not_found');
+    $assert($exception->httpStatus === 502, 'models 404 did not map to 502');
+    $assert($exception->possiblyDispatched === false, 'models 404 was marked ambiguous');
+}
 
 $controlTransport = new class implements AgentTransport {
     /** @var list<array{headers: array<string, string>, body: string, url: string}> */

@@ -11,6 +11,7 @@
     ],
     "require": {
         "ext-curl": "*",
+        "ext-mbstring": "*",
         "php": "^8.3"
     },
     "autoload": {

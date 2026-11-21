@@ -212,6 +212,12 @@ func blockedHost(host string) bool {
 	return ip.Equal(net.ParseIP("169.254.169.254"))
 }
 
+// NewHTTPClient returns the agent's hardened HTTP client: no proxy, no
+// redirects, TLS 1.2 minimum, and blocked-address checks while dialing.
+func NewHTTPClient() *http.Client {
+	return newClient()
+}
+
 func newClient() *http.Client {
 	transport := &http.Transport{
 		Proxy:                 nil,

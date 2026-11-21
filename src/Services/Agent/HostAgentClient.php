@@ -4,7 +4,7 @@ namespace NuLaunchpad\Services\Agent;
 
 use JsonException;
 
-final class HostAgentClient
+final class HostAgentClient implements AgentInventoryClient
 {
     private const UUID_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/';
     private const SERVICE_PATTERN = '/^[a-z0-9][a-z0-9-]{0,63}$/';
@@ -40,6 +40,19 @@ final class HostAgentClient
         $this->assertServiceId($serviceId);
 
         return $this->post('/v1/services/' . $serviceId . '/health');
+    }
+
+    /**
+     * Read the allowlisted model inventory for one http service. The agent
+     * only ever calls that service's configured /api/v0/models path.
+     *
+     * @return array<string, mixed>
+     */
+    public function models(string $serviceId): array
+    {
+        $this->assertServiceId($serviceId);
+
+        return $this->get('/v1/services/' . $serviceId . '/models');
     }
 
     public function start(string $serviceId, string $idempotencyKey, string $requestId): AgentOperation

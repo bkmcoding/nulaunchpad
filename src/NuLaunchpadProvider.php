@@ -90,6 +90,26 @@ class NuLaunchpadProvider extends ExtensionProvider
                 ->field('password'),
 
             ExtensionSettingDefinition::make(
+                'lmstudio_base_url',
+                'lmstudio_base_url',
+                'http://host.docker.internal:1234',
+                ['nullable', 'string', 'url', 'regex:/^https?:\/\/[^\/?#]+$/i']
+            )
+                ->label('LM Studio server URL')
+                ->help('Server-side LM Studio origin for the direct read-only inventory. Only used when no agent service ID is set. Do not include a path, credentials, query, or fragment. Defaults to the local Docker host gateway.')
+                ->field('text'),
+
+            ExtensionSettingDefinition::make(
+                'agent_lmstudio_service_id',
+                'agent_lmstudio_service_id',
+                '',
+                ['nullable', 'string', 'regex:/^[a-z0-9][a-z0-9-]{0,63}$/']
+            )
+                ->label('LM Studio agent service ID')
+                ->help('Host agent service ID with the read-only models action. When set, Details reads the inventory through the signed agent and LM Studio can stay bound to 127.0.0.1. Leave empty to read lmstudio_base_url directly.')
+                ->field('text'),
+
+            ExtensionSettingDefinition::make(
                 'cloudflare_api_token',
                 'cloudflare_api_token',
                 '',

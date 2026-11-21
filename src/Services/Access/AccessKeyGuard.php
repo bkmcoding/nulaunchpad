@@ -18,6 +18,14 @@ final class AccessKeyGuard
             ->exists();
     }
 
+    public function activeCountForService(int $serviceId): int
+    {
+        return AccessKey::query()
+            ->where('service_id', $serviceId)
+            ->whereNull('revoked_at')
+            ->count();
+    }
+
     public function hasAnyActive(): bool
     {
         return AccessKey::query()

@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import type { SdkServer } from '@pterodactyl/sdk';
-import { Alert, Button, Card, Input, Select, Switch } from '@pterodactyl/sdk';
-import { Bot, Link2, Server as ServerIcon } from 'lucide-react';
+import { Alert, Button, Input, Select, Switch } from '@pterodactyl/sdk';
 import type { AgentDiscoveredService, ServiceInput } from '../types';
 
 export function ServiceForm({
@@ -12,6 +11,7 @@ export function ServiceForm({
     agentDiscoveryLoading,
     onRetryAgentDiscovery,
     apiKeyMasked,
+    blockingWarning,
     errors,
     errorTitle = 'Check these fields',
     pending,
@@ -27,6 +27,7 @@ export function ServiceForm({
     agentDiscoveryLoading?: boolean;
     onRetryAgentDiscovery?: () => void;
     apiKeyMasked?: string | null;
+    blockingWarning?: ReactNode;
     errors: string[];
     errorTitle?: string;
     pending: boolean;
@@ -70,52 +71,45 @@ export function ServiceForm({
         : discoveredAgentOptions;
 
     return (
-        <Card
-            title={editing ? 'Edit service' : 'Add a service'}
-            icon={link ? Link2 : agent ? Bot : ServerIcon}
-            actions={
-                editing ? (
-                    <Button isSecondary size="small" onClick={onCancel} disabled={pending}>
-                        Cancel edit
-                    </Button>
-                ) : undefined
-            }
+        <form
+            className="nlp:grid nlp:gap-6"
+            onSubmit={(event) => {
+                event.preventDefault();
+                onSubmit();
+            }}
         >
-            <form
-                className="nlp:grid nlp:gap-5"
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    onSubmit();
-                }}
+            {errors.length > 0 && (
+                <Alert type="danger" title={errorTitle}>
+                    <ul className="nlp:list-disc nlp:pl-5">
+                        {errors.map((error) => (
+                            <li key={error}>{error}</li>
+                        ))}
+                    </ul>
+                </Alert>
+            )}
+
+            {agentDiscoveryError && (
+                <Alert type="warning" title="Host agent discovery is unavailable">
+                    <p>{agentDiscoveryError}</p>
+                    {onRetryAgentDiscovery && (
+                        <Button
+                            isSecondary
+                            size="xsmall"
+                            type="button"
+                            className="nlp:mt-2"
+                            disabled={agentDiscoveryLoading}
+                            onClick={onRetryAgentDiscovery}
+                        >
+                            {agentDiscoveryLoading ? 'Retrying…' : 'Retry discovery'}
+                        </Button>
+                    )}
+                </Alert>
+            )}
+
+            <FormSection
+                title="Basics"
+                description="Name the service, choose what it represents, and control whether it appears on the Launchpad."
             >
-                {errors.length > 0 && (
-                    <Alert type="danger" title={errorTitle}>
-                        <ul className="nlp:list-disc nlp:pl-5">
-                            {errors.map((error) => (
-                                <li key={error}>{error}</li>
-                            ))}
-                        </ul>
-                    </Alert>
-                )}
-
-                {agentDiscoveryError && (
-                    <Alert type="warning" title="Host agent discovery is unavailable">
-                        <p>{agentDiscoveryError}</p>
-                        {onRetryAgentDiscovery && (
-                            <Button
-                                isSecondary
-                                size="xsmall"
-                                type="button"
-                                className="nlp:mt-2"
-                                disabled={agentDiscoveryLoading}
-                                onClick={onRetryAgentDiscovery}
-                            >
-                                {agentDiscoveryLoading ? 'Retrying…' : 'Retry discovery'}
-                            </Button>
-                        )}
-                    </Alert>
-                )}
-
                 <div className="nlp:grid nlp:gap-4 nlp:sm:grid-cols-2">
                     <Field label="Label" htmlFor="nlp-label">
                         <Input
@@ -142,6 +136,26 @@ export function ServiceForm({
                         />
                     </Field>
 
+                    <div className="nlp:sm:col-span-2">
+                        <Switch
+                            checked={value.is_visible}
+                            onChange={(checked) => patch({ is_visible: checked })}
+                            label="Visible on the Launchpad"
+                            description="Hidden services remain available to root administrators in Launchpad services."
+                        />
+                    </div>
+                </div>
+            </FormSection>
+
+            <FormSection
+                title="Target"
+                description={link
+                    ? 'The destination opened from the Launchpad.'
+                    : agent
+                        ? 'The host agent service this entry represents.'
+                        : 'The Pterodactyl server this entry points to.'}
+            >
+                <div className="nlp:grid nlp:gap-4">
                     {link ? (
                         <Field label="URL" htmlFor="nlp-url" hint="Opened in a new tab.">
                             <Input
@@ -219,89 +233,14 @@ export function ServiceForm({
                             />
                         </Field>
                     )}
+                </div>
+            </FormSection>
 
-                    {!pterodactyl && (
-                        <>
-                            <div className="nlp:sm:col-span-2">
-                                <Field
-                                    label={comfyUiMapping ? 'ComfyUI base URL' : 'Application API base URL'}
-                                    htmlFor="nlp-api-base-url"
-                                    hint={comfyUiMapping
-                                        ? 'Optional public ComfyUI base URL. Details shows the base URL and handoff examples for /upload/image, /prompt, and /ws. Do not put credentials or a query string in the URL. API keys are stored separately in the encrypted vault below.'
-                                        : 'Optional public OpenAI-compatible base URL, such as a LiteLLM endpoint. Do not put credentials or a query string in the URL. API keys are stored separately in the encrypted vault below.'}
-                                >
-                                    <Input
-                                        id="nlp-api-base-url"
-                                        type="url"
-                                        value={value.api_base_url}
-                                        maxLength={2048}
-                                        placeholder={comfyUiMapping ? 'https://comfy.example.com' : 'https://llm.example.com/v1'}
-                                        onChange={(event) => patch({ api_base_url: event.target.value })}
-                                    />
-                                </Field>
-                            </div>
-
-                            <div className="nlp:sm:col-span-2">
-                                <Field
-                                    label="API authentication"
-                                    htmlFor="nlp-api-auth-mode"
-                                    hint="Controls the copy-ready handoff examples in Details. Choose Cloudflare Access + Caddy Basic only when this endpoint uses both layers; otherwise use endpoint-specific guidance."
-                                >
-                                    <Select
-                                        id="nlp-api-auth-mode"
-                                        value={value.api_auth_mode}
-                                        options={[
-                                            { value: 'none', label: 'Endpoint-specific / generic' },
-                                            { value: 'cloudflare_access_caddy_basic', label: 'Cloudflare Access + Caddy Basic' },
-                                        ]}
-                                        onChange={(next) => patch({
-                                            api_auth_mode: next === 'cloudflare_access_caddy_basic'
-                                                ? 'cloudflare_access_caddy_basic'
-                                                : 'none',
-                                        })}
-                                    />
-                                </Field>
-                            </div>
-
-                            <div className="nlp:sm:col-span-2">
-                                <Field
-                                    label="API key"
-                                    htmlFor="nlp-api-key"
-                                    hint={editing && apiKeyMasked
-                                        ? `A key is stored as ${apiKeyMasked}. Leave this blank to keep it, or enter a new key to replace it. Keys are encrypted at rest and are never returned after saving.`
-                                        : 'Optional. The key is encrypted at rest and is never returned after saving.'}
-                                >
-                                    <Input
-                                        id="nlp-api-key"
-                                        type="password"
-                                        autoComplete="new-password"
-                                        value={value.api_key}
-                                        maxLength={4096}
-                                        placeholder={editing && apiKeyMasked ? 'Leave blank to keep the stored key' : 'Optional API key'}
-                                        onChange={(event) => patch({
-                                            api_key: event.target.value,
-                                            clear_api_key: false,
-                                        })}
-                                    />
-                                </Field>
-                            </div>
-
-                            {editing && apiKeyMasked && (
-                                <div className="nlp:sm:col-span-2">
-                                    <Switch
-                                        checked={value.clear_api_key}
-                                        onChange={(checked) => patch({
-                                            clear_api_key: checked,
-                                            ...(checked ? { api_key: '' } : {}),
-                                        })}
-                                        label="Remove stored API key"
-                                        description="Deletes the encrypted key from this service. Stored key values are never sent back to the browser."
-                                    />
-                                </div>
-                            )}
-                        </>
-                    )}
-
+            <FormSection
+                title="Presentation"
+                description="Group related services and control their order on the Launchpad."
+            >
+                <div className="nlp:grid nlp:gap-4 nlp:sm:grid-cols-3">
                     <Field label="Group" htmlFor="nlp-group" hint="Services with the same group share a section.">
                         <Input
                             id="nlp-group"
@@ -333,13 +272,18 @@ export function ServiceForm({
                         />
                     </Field>
                 </div>
+            </FormSection>
 
-                {link && (
-                    <div className="nlp:grid nlp:gap-4 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-4 nlp:sm:grid-cols-2">
+            {link && (
+                <FormSection
+                    title="Health"
+                    description="Health probes run from the Panel host. Leave the URL blank to disable monitoring."
+                >
+                    <div className="nlp:grid nlp:gap-4 nlp:sm:grid-cols-2">
                         <Field
                             label="Health URL"
                             htmlFor="nlp-health-url"
-                            hint="Checked from the Panel host. Leave blank to disable monitoring."
+                            hint="Checked from the Panel host."
                         >
                             <Input
                                 id="nlp-health-url"
@@ -375,25 +319,124 @@ export function ServiceForm({
                             />
                         </div>
                     </div>
-                )}
+                </FormSection>
+            )}
 
-                <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:justify-between nlp:gap-3">
-                    <Switch
-                        checked={value.is_visible}
-                        onChange={(checked) => patch({ is_visible: checked })}
-                        label="Visible on the Launchpad"
-                    />
-                    <div className="nlp:flex nlp:items-center nlp:gap-2">
-                        <Button isSecondary onClick={onCancel} disabled={pending}>
-                            {editing ? 'Cancel' : 'Reset'}
-                        </Button>
-                        <Button type="submit" isLoading={pending}>
-                            {editing ? 'Save changes' : 'Add service'}
-                        </Button>
+            {!pterodactyl && (
+                <FormSection
+                    title="API handoff"
+                    description="Optional public endpoint and credentials used to generate copyable connection examples."
+                >
+                    <div className="nlp:grid nlp:gap-4 nlp:sm:grid-cols-2">
+                        <div className="nlp:sm:col-span-2">
+                            <Field
+                                label={comfyUiMapping ? 'ComfyUI base URL' : 'Application API base URL'}
+                                htmlFor="nlp-api-base-url"
+                                hint={comfyUiMapping
+                                    ? 'Optional public ComfyUI base URL. The service page shows handoff examples for /upload/image, /prompt, and /ws. Do not put credentials or a query string in the URL. API keys are stored separately and encrypted at rest.'
+                                    : 'Optional public OpenAI-compatible base URL, such as a LiteLLM endpoint. Do not put credentials or a query string in the URL. API keys are stored separately and encrypted at rest.'}
+                            >
+                                <Input
+                                    id="nlp-api-base-url"
+                                    type="url"
+                                    value={value.api_base_url}
+                                    maxLength={2048}
+                                    placeholder={comfyUiMapping ? 'https://comfy.example.com' : 'https://llm.example.com/v1'}
+                                    onChange={(event) => patch({ api_base_url: event.target.value })}
+                                />
+                            </Field>
+                        </div>
+
+                        <div className="nlp:sm:col-span-2">
+                            <Field
+                                label="API authentication"
+                                htmlFor="nlp-api-auth-mode"
+                                hint="Controls the copy-ready handoff examples. Choose Cloudflare Access + Caddy Basic only when this endpoint uses both layers."
+                            >
+                                <Select
+                                    id="nlp-api-auth-mode"
+                                    value={value.api_auth_mode}
+                                    options={[
+                                        { value: 'none', label: 'Endpoint-specific / generic' },
+                                        { value: 'cloudflare_access_caddy_basic', label: 'Cloudflare Access + Caddy Basic' },
+                                    ]}
+                                    onChange={(next) => patch({
+                                        api_auth_mode: next === 'cloudflare_access_caddy_basic'
+                                            ? 'cloudflare_access_caddy_basic'
+                                            : 'none',
+                                    })}
+                                />
+                            </Field>
+                        </div>
+
+                        <div className="nlp:sm:col-span-2">
+                            <Field
+                                label="API key"
+                                htmlFor="nlp-api-key"
+                                hint={editing && apiKeyMasked
+                                    ? `A key is stored as ${apiKeyMasked}. Leave this blank to keep it, or enter a new key to replace it. Keys are encrypted at rest and are never returned after saving.`
+                                    : 'Optional. The key is encrypted at rest and is never returned after saving.'}
+                            >
+                                <Input
+                                    id="nlp-api-key"
+                                    type="password"
+                                    autoComplete="new-password"
+                                    value={value.api_key}
+                                    maxLength={4096}
+                                    placeholder={editing && apiKeyMasked ? 'Leave blank to keep the stored key' : 'Optional API key'}
+                                    onChange={(event) => patch({
+                                        api_key: event.target.value,
+                                        clear_api_key: false,
+                                    })}
+                                />
+                            </Field>
+                        </div>
+
+                        {editing && apiKeyMasked && (
+                            <div className="nlp:sm:col-span-2">
+                                <Switch
+                                    checked={value.clear_api_key}
+                                    onChange={(checked) => patch({
+                                        clear_api_key: checked,
+                                        ...(checked ? { api_key: '' } : {}),
+                                    })}
+                                    label="Remove stored API key"
+                                    description="Deletes the encrypted key from this service. Stored key values are never sent back to the browser."
+                                />
+                            </div>
+                        )}
                     </div>
-                </div>
-            </form>
-        </Card>
+                </FormSection>
+            )}
+
+            <div className="nlp:sticky nlp:bottom-0 nlp:z-10 nlp:flex nlp:flex-wrap nlp:items-center nlp:justify-end nlp:gap-2 nlp:rounded-xl nlp:border nlp:border-border nlp:bg-card/95 nlp:p-3 nlp:backdrop-blur">
+                {blockingWarning && <div className="nlp:w-full">{blockingWarning}</div>}
+                <Button isSecondary type="button" onClick={onCancel} disabled={pending}>
+                    Cancel
+                </Button>
+                <Button type="submit" isLoading={pending}>
+                    {editing ? 'Save changes' : 'Add service'}
+                </Button>
+            </div>
+        </form>
+    );
+}
+
+function FormSection({
+    title,
+    description,
+    children,
+}: {
+    title: string;
+    description?: string;
+    children: ReactNode;
+}) {
+    return (
+        <section className="nlp:min-w-0 nlp:rounded-xl nlp:border nlp:border-border nlp:bg-card nlp:p-5 nlp:text-card-foreground">
+            <h2 className="nlp:text-base nlp:font-semibold">{title}</h2>
+            {description && <p className="nlp:mt-1 nlp:text-sm nlp:text-muted-foreground">{description}</p>}
+            <div className="nlp:mt-4">{children}</div>
+        </section>
     );
 }
 

@@ -181,11 +181,33 @@ export function PanelLink({
     destination,
     ...props
 }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { destination?: unknown }) {
-    const href = destination && typeof destination === 'object' && 'to' in destination
-        ? String((destination as { to: string }).to)
-        : '#';
+    const target = destination && typeof destination === 'object'
+        ? destination as {
+            to?: string;
+            screen?: string;
+            params?: Record<string, string>;
+            search?: Record<string, string>;
+        }
+        : null;
+    const href = target?.to ? String(target.to) : '#';
 
-    return <a href={href} {...props}>{children}</a>;
+    return (
+        <a
+            href={href}
+            data-screen={target?.screen}
+            data-params={target?.params ? JSON.stringify(target.params) : undefined}
+            data-search={target?.search ? JSON.stringify(target.search) : undefined}
+            {...props}
+        >
+            {children}
+        </a>
+    );
+}
+
+export const navigateMock = vi.fn(async () => undefined);
+
+export function usePanelNavigate() {
+    return navigateMock;
 }
 
 export function NamedIcon({ name, fallback: Fallback = Globe }: { name: string; fallback?: typeof Globe; [key: string]: unknown }) {

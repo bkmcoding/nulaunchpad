@@ -431,3 +431,162 @@ func readJSON(t *testing.T, response *http.Response) map[string]any {
 
 	return body
 }
+
+func TestModelsInventoryIsSignedAuditedAndAllowlisted(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v0/models" {
+			t.Errorf("path = %q, want /api/v0/models", r.URL.Path)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"google/gemma-4-e4b","type":"vlm","state":"not-loaded","quantization":"8bit","path":"/Users/private/models/gemma"},
+			{"id":"text-embedding-nomic-embed-text-v1.5","type":"embeddings","state":"loaded","quantization":"Q4_K_M"},
+			{"id":"google/gemma-4-e4b","type":"vlm","state":"not-loaded"}
+		]}`))
+	}))
+	defer backend.Close()
+
+	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	auditor, err := audit.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auditor.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"health", "models"},
+		Health:  &config.HealthConfig{URL: backend.URL, TimeoutMS: 1000},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, auditor)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response := doSignedRequest(t, httpServer.URL, http.MethodGet, "/v1/services/lmstudio/models", "550e8400-e29b-41d4-a716-446655440000", "4pXr9c2K8mQz7sV1nB6tLw", "")
+	raw := readRaw(t, response)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.StatusCode, raw)
+	}
+	if strings.Contains(raw, "/Users/private") || strings.Contains(raw, `"path"`) {
+		t.Fatalf("response leaked an upstream field: %s", raw)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("invalid JSON %q: %v", raw, err)
+	}
+	if body["service_id"] != "lmstudio" || body["message"] != nil {
+		t.Fatalf("body = %#v", body)
+	}
+
+	models := body["models"].([]any)
+	if len(models) != 2 {
+		t.Fatalf("models = %#v", models)
+	}
+	first := models[0].(map[string]any)
+	if first["id"] != "google/gemma-4-e4b" || first["type"] != "vlm" || first["state"] != "not-loaded" || first["quantization"] != "8bit" {
+		t.Fatalf("first model = %#v", first)
+	}
+	second := models[1].(map[string]any)
+	if second["state"] != "loaded" {
+		t.Fatalf("second model = %#v", second)
+	}
+
+	auditRaw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(auditRaw), `"event":"models"`) || !strings.Contains(string(auditRaw), `"model_count":2`) {
+		t.Fatalf("audit = %s", auditRaw)
+	}
+}
+
+func TestModelsInventoryReportsUpstreamFailuresAsMessages(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer backend.Close()
+
+	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	auditor, err := audit.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auditor.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"health", "models"},
+		Health:  &config.HealthConfig{URL: backend.URL, TimeoutMS: 1000},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, auditor)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response := doSignedRequest(t, httpServer.URL, http.MethodGet, "/v1/services/lmstudio/models", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "Q2wE5rT8yU1iO4pA7sD0fG", "")
+	raw := readRaw(t, response)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.StatusCode, raw)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("invalid JSON %q: %v", raw, err)
+	}
+
+	message, ok := body["message"].(string)
+	if !ok || !strings.Contains(message, "HTTP 503") {
+		t.Fatalf("message = %#v", body["message"])
+	}
+	if models, ok := body["models"].([]any); !ok || len(models) != 0 {
+		t.Fatalf("models = %#v", body["models"])
+	}
+
+	auditRaw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(auditRaw), `"result":"error"`) {
+		t.Fatalf("audit = %s", auditRaw)
+	}
+}
+
+func TestModelsActionRequiresAnAllowlistedService(t *testing.T) {
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "llm",
+		Name:    "Local LLM",
+		Kind:    "http",
+		Actions: []string{"health"},
+		Health:  &config.HealthConfig{URL: "http://127.0.0.1:9931/health"},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	forbidden := doSignedRequest(t, httpServer.URL, http.MethodGet, "/v1/services/llm/models", "6ba7b810-9dad-41d1-80b4-00c04fd430c8", "J9mK2pQ7sV4xN8cR1tY6uA", "")
+	if forbidden.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", forbidden.StatusCode)
+	}
+	forbidden.Body.Close()
+
+	missing := doSignedRequest(t, httpServer.URL, http.MethodGet, "/v1/services/missing/models", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "Q2wE5rT8yU1iO4pA7sD0fG", "")
+	if missing.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", missing.StatusCode)
+	}
+	missing.Body.Close()
+}

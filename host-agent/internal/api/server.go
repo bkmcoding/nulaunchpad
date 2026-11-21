@@ -16,13 +16,14 @@ import (
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/auth"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/health"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/inventory"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
 )
 
 const (
 	APIVersion            = "1.1"
-	AgentVersion          = "0.2.0"
+	AgentVersion          = "0.3.0"
 	SigningRevision       = 2
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second
@@ -30,7 +31,7 @@ const (
 )
 
 var (
-	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop)$`)
+	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop|models)$`)
 	operationPath = regexp.MustCompile(`^/v1/operations/(op_[A-Za-z0-9_-]{20,64})$`)
 )
 
@@ -41,6 +42,7 @@ type Server struct {
 	Audit     *audit.Logger
 	Launchd   launchd.Provider
 	Probe     health.Probe
+	Inventory inventory.Source
 	StartedAt time.Time
 	Now       func() time.Time
 	UID       int
@@ -62,6 +64,7 @@ func New(cfg config.Config, keys map[string][]byte, replay auth.Replay, auditor 
 		Audit:            auditor,
 		Launchd:          launchd.Provider{UID: uid, Runner: launchd.ExecRunner{UID: uid}},
 		Probe:            health.NewProbe(),
+		Inventory:        inventory.NewSource(),
 		StartedAt:        time.Now().UTC(),
 		Now:              time.Now,
 		UID:              uid,
@@ -130,6 +133,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.operation(w, verified, route.operationID)
 	case route.serviceID != "" && route.action == "health":
 		s.health(w, verified, route.serviceID)
+	case route.serviceID != "" && route.action == "models":
+		s.models(w, verified, route.serviceID)
 	case route.serviceID != "":
 		s.control(w, r, verified, route.serviceID, route.action)
 	default:
@@ -153,7 +158,12 @@ func (s *Server) matchRoute(path string) (routeMatch, bool) {
 	}
 
 	if match := servicePath.FindStringSubmatch(path); len(match) == 3 {
-		return routeMatch{methods: []string{http.MethodPost}, serviceID: match[1], action: match[2]}, true
+		method := http.MethodPost
+		if match[2] == "models" {
+			method = http.MethodGet
+		}
+
+		return routeMatch{methods: []string{method}, serviceID: match[1], action: match[2]}, true
 	}
 
 	if match := operationPath.FindStringSubmatch(path); len(match) == 2 {
@@ -234,6 +244,48 @@ func (s *Server) health(w http.ResponseWriter, context auth.Context, serviceID s
 		"key_id":     context.KeyID,
 		"service_id": service.ID,
 		"result":     string(result.State),
+	})
+}
+
+// models reads the fixed LM Studio inventory endpoint for one allowlisted
+// service. The response carries only the allowlisted fields, and upstream
+// failures are reported as a 200 with a message so the Panel can render them.
+func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID string) {
+	service, ok := s.service(serviceID)
+	if !ok {
+		s.writeError(w, verified.RequestID, http.StatusNotFound, "service_not_found", "The requested service is not configured.")
+		return
+	}
+
+	if !service.HasAction("models") || service.Models == nil {
+		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model inventory reads.")
+		return
+	}
+
+	models, message := s.Inventory.Fetch(context.Background(), *service.Models)
+	if models == nil {
+		models = []inventory.Model{}
+	}
+
+	var messagePtr *string
+	result := "ok"
+	if message != "" {
+		result = "error"
+		messagePtr = &message
+	}
+
+	s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{
+		"service_id": service.ID,
+		"models":     models,
+		"message":    messagePtr,
+	})
+
+	s.Audit.Write("models", map[string]any{
+		"request_id":  verified.RequestID,
+		"key_id":      verified.KeyID,
+		"service_id":  service.ID,
+		"result":      result,
+		"model_count": len(models),
 	})
 }
 

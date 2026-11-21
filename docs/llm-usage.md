@@ -53,8 +53,8 @@ Server-side values in `litellm.env` stay on the Mac: `LITELLM_MASTER_KEY`,
 `DATABASE_URL`, `DIRECT_URL`, `LLM_API_KEY` (the placeholder sent to LM Studio).
 
 Create or revoke client keys in the LiteLLM UI at `http://127.0.0.1:4000/ui`
-(**Virtual Keys**), or from NuLaunchpad's root-admin Details dialog for the
-LiteLLM entry (**Access keys**), which calls `/key/generate` and `/key/delete`
+(**Virtual Keys**), or from NuLaunchpad's root-admin LiteLLM service page
+(**Access keys**), which calls `/key/generate` and `/key/delete`
 with the management key stored in the extension settings.
 
 ## Call it

@@ -17,6 +17,8 @@ import (
 const (
 	DefaultHealthTimeoutMS = 3000
 	MaxHealthTimeoutMS     = 5000
+	DefaultModelsTimeoutMS = 4000
+	MaxModelsTimeoutMS     = 5000
 	MaxServices            = 100
 )
 
@@ -50,12 +52,20 @@ type Service struct {
 	Label   string        `toml:"label"`
 	Plist   string        `toml:"plist"`
 	Health  *HealthConfig `toml:"health"`
+	Models  *ModelsConfig `toml:"models"`
 }
 
 type HealthConfig struct {
 	URL            string `toml:"url"`
 	ExpectedStatus *int   `toml:"expected_status"`
 	TimeoutMS      int    `toml:"timeout_ms"`
+}
+
+// ModelsConfig points at LM Studio's fixed model-inventory endpoint. The URL
+// path is validated so the models action can never become a general proxy.
+type ModelsConfig struct {
+	URL       string `toml:"url"`
+	TimeoutMS int    `toml:"timeout_ms"`
 }
 
 type LoadedKey struct {
@@ -206,7 +216,7 @@ func (s Service) Validate() error {
 
 	seen := make(map[string]struct{}, len(s.Actions))
 	for _, action := range s.Actions {
-		if action != "health" && action != "start" && action != "stop" {
+		if action != "health" && action != "start" && action != "stop" && action != "models" {
 			return fmt.Errorf("service %q has unsupported action %q", s.ID, action)
 		}
 		if _, exists := seen[action]; exists {
@@ -217,6 +227,17 @@ func (s Service) Validate() error {
 
 	if (s.HasAction("start") || s.HasAction("stop")) && s.Kind != "launchd" {
 		return fmt.Errorf("service %q can start/stop only a launchd target", s.ID)
+	}
+
+	if s.HasAction("models") {
+		if s.Kind != "http" {
+			return fmt.Errorf("service %q can read models only from an http target", s.ID)
+		}
+		if s.Models == nil {
+			return fmt.Errorf("service %q needs a models block for the models action", s.ID)
+		}
+	} else if s.Models != nil {
+		return fmt.Errorf("service %q must not set a models block without the models action", s.ID)
 	}
 
 	if s.Kind == "http" && (s.Label != "" || s.Plist != "") {
@@ -235,16 +256,20 @@ func (s Service) Validate() error {
 		}
 	}
 
-	if s.Health == nil {
-		if s.Kind == "http" {
-			return fmt.Errorf("http service %q needs a health block", s.ID)
-		}
-
-		return nil
+	if s.Health == nil && s.Kind == "http" && s.HasAction("health") {
+		return fmt.Errorf("http service %q needs a health block for the health action", s.ID)
 	}
 
-	if err := s.Health.Validate(); err != nil {
-		return fmt.Errorf("service %q: %w", s.ID, err)
+	if s.Health != nil {
+		if err := s.Health.Validate(); err != nil {
+			return fmt.Errorf("service %q: %w", s.ID, err)
+		}
+	}
+
+	if s.Models != nil {
+		if err := s.Models.Validate(); err != nil {
+			return fmt.Errorf("service %q: %w", s.ID, err)
+		}
 	}
 
 	return nil
@@ -286,6 +311,40 @@ func (h HealthConfig) EffectiveTimeoutMS() int {
 	}
 
 	return h.TimeoutMS
+}
+
+func (m ModelsConfig) Validate() error {
+	parsed, err := url.Parse(m.URL)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return errors.New("models.url must be an absolute HTTP or HTTPS URL")
+	}
+
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return errors.New("models.url must use HTTP or HTTPS")
+	}
+
+	if parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery != "" {
+		return errors.New("models.url must not contain credentials, a query, or a fragment")
+	}
+
+	if parsed.Path != "/api/v0/models" {
+		return errors.New("models.url must point at /api/v0/models")
+	}
+
+	timeout := m.EffectiveTimeoutMS()
+	if timeout < 500 || timeout > MaxModelsTimeoutMS {
+		return fmt.Errorf("models.timeout_ms must be between 500 and %d", MaxModelsTimeoutMS)
+	}
+
+	return nil
+}
+
+func (m ModelsConfig) EffectiveTimeoutMS() int {
+	if m.TimeoutMS == 0 {
+		return DefaultModelsTimeoutMS
+	}
+
+	return m.TimeoutMS
 }
 
 func LoadKeys(cfg Config) ([]LoadedKey, error) {
@@ -343,6 +402,9 @@ func (c Config) Capabilities() []string {
 		case "http":
 			if service.HasAction("health") {
 				capabilities = appendUnique(capabilities, "health.http")
+			}
+			if service.HasAction("models") {
+				capabilities = appendUnique(capabilities, "inventory.http")
 			}
 		case "launchd":
 			if service.HasAction("health") {

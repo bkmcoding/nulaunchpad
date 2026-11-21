@@ -7,6 +7,7 @@ import {
     getAdminAccessKeys,
     revokeAdminAccessKey,
 } from '../api';
+import { apiErrorMessage, formatTimestamp } from '../logic';
 import type { AccessKey, LaunchpadService } from '../types';
 import { ExtensionSettingsLink } from './ExtensionSettingsLink';
 
@@ -82,8 +83,11 @@ export function ComfyUiAccessKeysSection({ service }: { service: LaunchpadServic
             await queryClient.invalidateQueries({
                 queryKey: ['nulaunchpad', 'access-keys', service.id],
             });
+            await queryClient.invalidateQueries({
+                queryKey: ['nulaunchpad', 'admin-services'],
+            });
         } catch (error) {
-            setCreateError(errorMessage(error));
+            setCreateError(apiErrorMessage(error, 'The access-key request failed.'));
             setCreateProviderIssue(providerIssue(error));
         } finally {
             setCreating(false);
@@ -113,8 +117,11 @@ export function ComfyUiAccessKeysSection({ service }: { service: LaunchpadServic
             await queryClient.invalidateQueries({
                 queryKey: ['nulaunchpad', 'access-keys', service.id],
             });
+            await queryClient.invalidateQueries({
+                queryKey: ['nulaunchpad', 'admin-services'],
+            });
         } catch (error) {
-            setRevokeError(errorMessage(error));
+            setRevokeError(apiErrorMessage(error, 'The access-key request failed.'));
         } finally {
             setRevokePending(false);
         }
@@ -143,9 +150,9 @@ export function ComfyUiAccessKeysSection({ service }: { service: LaunchpadServic
 
             {keys.error ? (
                 <Alert type="danger" title="Access keys are unavailable">
-                    {errorMessage(keys.error)}
+                    {apiErrorMessage(keys.error, 'The access-key request failed.')}
                 </Alert>
-            ) : keys.isLoading && !keys.data ? (
+            ) : keys.isPending && !keys.data ? (
                 <p className="nlp:mt-3 nlp:text-sm nlp:text-muted-foreground">Reading access keys…</p>
             ) : provider && !provider.ready ? (
                 <AccessKeySetup configured={provider.configured} message={provider.message} />
@@ -154,7 +161,7 @@ export function ComfyUiAccessKeysSection({ service }: { service: LaunchpadServic
             {!authModeReady && (
                 <Alert type="warning" title="Cloudflare Access auth is not enabled">
                     Access keys require the <strong>Cloudflare Access + Caddy Basic</strong> API
-                    authentication mode. Set it in Manage links, then reopen Details. Existing
+                    authentication mode. Set it in Edit service, then reload this page. Existing
                     keys stay listed and can still be revoked.
                 </Alert>
             )}
@@ -391,7 +398,7 @@ function AccessKeySetup({
                     {' '}<code className="nlp:break-all">cloudflare_api_token</code>,
                     {' '}<code className="nlp:break-all">cloudflare_account_id</code>, and
                     {' '}<code className="nlp:break-all">cloudflare_access_app_id</code>.
-                    Then reopen Details or reload this page.
+                    Then reload this page.
                 </li>
             </ol>
         </Alert>
@@ -457,33 +464,12 @@ function providerIssue(error: unknown): 'missing' | 'unavailable' | null {
         : null;
 }
 
-function errorMessage(error: unknown): string {
-    if (typeof error === 'object' && error !== null) {
-        const candidate = error as { message?: unknown; response?: { data?: { error?: { message?: unknown } } } };
-        const serverMessage = candidate.response?.data?.error?.message;
-        if (typeof serverMessage === 'string' && serverMessage !== '') {
-            return serverMessage;
-        }
-        if (typeof candidate.message === 'string' && candidate.message !== '') {
-            return candidate.message;
-        }
-    }
-
-    return 'The access-key request failed.';
-}
-
 function accessKeyStatusLabel(status: AccessKey['status']): string {
     return status === 'expired' ? 'Expired' : status === 'revoked' ? 'Revoked' : 'Active';
 }
 
 function accessKeyStatusTone(status: AccessKey['status']): 'success' | 'warning' | 'neutral' {
     return status === 'expired' ? 'warning' : status === 'revoked' ? 'neutral' : 'success';
-}
-
-function formatTimestamp(value: string): string {
-    const date = new Date(value);
-
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
 async function copyText(value: string): Promise<void> {

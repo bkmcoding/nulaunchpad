@@ -105,19 +105,31 @@ namespace {
     require __DIR__.'/../../src/Services/ApiKeyVault.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmResponse.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmTransport.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LmStudioTransport.php';
+    require __DIR__.'/../../src/Services/LiteLlm/CurlLiteLlmTransport.php';
+    require __DIR__.'/../../src/Services/Agent/AgentException.php';
+    require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
+    require __DIR__.'/../../src/Services/LiteLlm/HttpUrl.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LmStudioModelService.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyException.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmGatewayService.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyService.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LiteLlmController.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LiteLlmModelMapController.php';
+    require __DIR__.'/../../src/Http/Controllers/Admin/LmStudioModelsController.php';
 
     use NuLaunchpad\Http\Controllers\Admin\LiteLlmController;
     use NuLaunchpad\Http\Controllers\Admin\LiteLlmModelMapController;
+    use NuLaunchpad\Http\Controllers\Admin\LmStudioModelsController;
     use NuLaunchpad\Models\LaunchpadService;
+    use NuLaunchpad\Services\Agent\AgentException;
+    use NuLaunchpad\Services\Agent\AgentInventoryClient;
     use NuLaunchpad\Services\ApiKeyVault;
     use NuLaunchpad\Services\LiteLlm\LiteLlmGatewayService;
     use NuLaunchpad\Services\LiteLlm\LiteLlmKeyException;
     use NuLaunchpad\Services\LiteLlm\LiteLlmKeyService;
+    use NuLaunchpad\Services\LiteLlm\LmStudioModelService;
+    use NuLaunchpad\Services\LiteLlm\LmStudioTransport;
     use NuLaunchpad\Services\LiteLlm\LiteLlmResponse;
     use NuLaunchpad\Services\LiteLlm\LiteLlmTransport;
     use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
@@ -132,13 +144,26 @@ namespace {
         };
     }
 
-    final class FakeLiteLlmTransport implements LiteLlmTransport
+    final class FakeLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
     {
         /** @var list<array{base: string, key: string, method: string, path: string, payload: array<string, mixed>|null}> */
         public array $calls = [];
 
         /** @var list<LiteLlmResponse> */
         public array $responses = [];
+
+        /** @var list<string> */
+        public array $inventoryCalls = [];
+
+        /** @var list<LiteLlmResponse> */
+        public array $inventoryResponses = [];
+
+        public function getInventory(string $baseUrl): LiteLlmResponse
+        {
+            $this->inventoryCalls[] = $baseUrl;
+
+            return array_shift($this->inventoryResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
+        }
 
         public function getModels(string $baseUrl, string $apiKey): LiteLlmResponse
         {
@@ -161,6 +186,46 @@ namespace {
             ];
 
             return array_shift($this->responses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
+        }
+    }
+
+    final class FakeAgentInventoryClient implements AgentInventoryClient
+    {
+        public int $hostCalls = 0;
+
+        /** @var list<string> */
+        public array $modelCalls = [];
+
+        /** @var array<string, mixed> */
+        public array $hostPayload = ['capabilities' => ['health.http', 'inventory.http']];
+
+        /** @var array<string, mixed> */
+        public array $modelsPayload = ['message' => null, 'models' => []];
+
+        public ?AgentException $hostError = null;
+
+        public ?AgentException $modelsError = null;
+
+        public function host(): array
+        {
+            $this->hostCalls++;
+
+            if ($this->hostError !== null) {
+                throw $this->hostError;
+            }
+
+            return $this->hostPayload;
+        }
+
+        public function models(string $serviceId): array
+        {
+            $this->modelCalls[] = $serviceId;
+
+            if ($this->modelsError !== null) {
+                throw $this->modelsError;
+            }
+
+            return $this->modelsPayload;
         }
     }
 
@@ -232,6 +297,23 @@ namespace {
     function keyService(FakeLiteLlmTransport $transport): LiteLlmKeyService
     {
         return new LiteLlmKeyService($transport);
+    }
+
+    function freeTcpPort(): int
+    {
+        $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        if ($socket === false) {
+            throw new RuntimeException('could not reserve a local test port: '.$error);
+        }
+
+        $name = stream_socket_get_name($socket, false);
+        fclose($socket);
+        $separator = is_string($name) ? strrpos($name, ':') : false;
+        if ($separator === false) {
+            throw new RuntimeException('could not determine the reserved test port');
+        }
+
+        return (int) substr($name, $separator + 1);
     }
 
     function createKey(
@@ -597,6 +679,96 @@ namespace {
         assertSame([], $empty['models']);
     });
 
+    test('curl transport accepts a realistic model map while still bounding oversized responses', function (): void {
+        $port = freeTcpPort();
+        $dir = sys_get_temp_dir().'/nlp-litellm-'.bin2hex(random_bytes(4));
+        assertTrue(mkdir($dir), 'create temporary server directory');
+
+        $router = $dir.'/router.php';
+        file_put_contents($router, <<<'PHP'
+<?php
+if (($_SERVER['REQUEST_URI'] ?? '') === '/too-large') {
+    header('Content-Type: text/plain');
+    echo str_repeat('x', 3 * 1024 * 1024);
+    return;
+}
+$blob = str_repeat('x', 9000);
+$entries = [];
+for ($i = 0; $i < 10; $i++) {
+    $entries[] = [
+        'model_name' => 'local-'.$i,
+        'litellm_params' => [
+            'model' => 'openai/model-'.$i,
+            'api_base' => 'http://127.0.0.1:1234/v1',
+            'metadata' => ['note' => $blob],
+        ],
+    ];
+}
+header('Content-Type: application/json');
+echo json_encode(['data' => $entries], JSON_THROW_ON_ERROR);
+PHP);
+
+        $process = proc_open(
+            [PHP_BINARY, '-S', '127.0.0.1:'.$port, $router],
+            [
+                0 => ['pipe', 'r'],
+                1 => ['file', $dir.'/server.out', 'a'],
+                2 => ['file', $dir.'/server.err', 'a'],
+            ],
+            $pipes,
+            $dir,
+        );
+        assertTrue(is_resource($process), 'start temporary test server');
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+
+        try {
+            $ready = false;
+            for ($attempt = 0; $attempt < 50; $attempt++) {
+                $socket = @fsockopen('127.0.0.1', $port, $errno, $error, 0.1);
+                if ($socket !== false) {
+                    fclose($socket);
+                    $ready = true;
+                    break;
+                }
+                usleep(50_000);
+            }
+            assertTrue($ready, 'temporary test server did not start');
+
+            $client = new \NuLaunchpad\Services\LiteLlm\CurlLiteLlmTransport();
+            $response = $client->request(
+                'GET',
+                'http://127.0.0.1:'.$port,
+                '/model/info',
+                'sk-management-secret',
+            );
+
+            assertSame(200, $response->status);
+            assertSame(null, $response->error);
+            assertTrue(strlen($response->body) > 65536, 'payload must exceed the old 64 KiB cap');
+            $decoded = json_decode($response->body, true, 512, JSON_THROW_ON_ERROR);
+            assertSame(10, count($decoded['data']));
+
+            $oversized = $client->request(
+                'GET',
+                'http://127.0.0.1:'.$port,
+                '/too-large',
+                'sk-management-secret',
+            );
+
+            assertSame('response_too_large', $oversized->error);
+            assertTrue(strlen($oversized->body) <= 2 * 1024 * 1024, 'oversized body must stay bounded');
+        } finally {
+            proc_terminate($process);
+            proc_close($process);
+            @unlink($router);
+            @unlink($dir.'/server.out');
+            @unlink($dir.'/server.err');
+            @rmdir($dir);
+        }
+    });
+
     test('key creation sends a scoped payload and returns the secret once', function (): void {
         resetState();
         $transport = new FakeLiteLlmTransport();
@@ -753,6 +925,224 @@ namespace {
             502,
         );
         assertTrue(! str_contains($exception->getMessage(), 'sk-management-secret'), 'management key leaked');
+    });
+
+    test('LM Studio inventory reads through the signed host agent when configured', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+            'lmstudio_base_url' => '',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $agent = new FakeAgentInventoryClient();
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [
+                ['id' => 'google/gemma-4-e4b', 'type' => 'vlm', 'state' => 'not-loaded', 'quantization' => '8bit'],
+                ['id' => 'text-embedding-nomic-embed-text-v1.5', 'type' => 'embeddings', 'state' => 'loaded', 'quantization' => 'Q4_K_M'],
+            ],
+        ];
+
+        $inventory = (new LmStudioModelService($http, $agent))->inventory(settings());
+
+        assertSame(null, $inventory['message']);
+        assertSame('google/gemma-4-e4b', $inventory['models'][0]['id']);
+        assertSame('loaded', $inventory['models'][1]['state']);
+        assertSame(['lmstudio'], $agent->modelCalls);
+        assertSame(1, $agent->hostCalls);
+        assertSame([], $http->inventoryCalls);
+    });
+
+    test('LM Studio inventory passes through the host agent upstream message', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->modelsPayload = [
+            'message' => 'LM Studio returned HTTP 503 for its model list.',
+            'models' => [],
+        ];
+
+        $inventory = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->inventory(settings());
+
+        assertSame([], $inventory['models']);
+        assertSame('LM Studio returned HTTP 503 for its model list.', $inventory['message']);
+    });
+
+    test('LM Studio inventory reports host agent version skew without a models call', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['health.http', 'health.launchd']];
+
+        $inventory = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->inventory(settings());
+
+        assertSame([], $inventory['models']);
+        assertTrue(str_contains((string) $inventory['message'], 'inventory.http'), 'missing capability message');
+        assertSame([], $agent->modelCalls);
+    });
+
+    test('LM Studio inventory maps host agent failures to actionable messages', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->modelsError = new AgentException('agent_not_found', 'The host agent configuration does not match this service.', 502);
+
+        $missing = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->inventory(settings());
+        assertSame([], $missing['models']);
+        assertTrue(str_contains((string) $missing['message'], 'agent_lmstudio_service_id'), 'missing service message');
+
+        $agent->hostError = new AgentException('agent_disabled', 'The host agent is disabled.', 403);
+        $disabled = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->inventory(settings());
+        assertTrue(str_contains((string) $disabled['message'], 'disabled'), 'disabled agent message');
+    });
+
+    test('LM Studio inventory rejects an invalid host agent payload', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->modelsPayload = ['message' => null, 'models' => 'nope'];
+
+        $inventory = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->inventory(settings());
+
+        assertSame([], $inventory['models']);
+        assertSame('The host agent returned an invalid model list.', $inventory['message']);
+    });
+
+    test('LM Studio inventory reports downloaded models and their load state', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'lmstudio_base_url' => 'http://host.docker.internal:1234',
+        ];
+        $transport = new FakeLiteLlmTransport();
+        $transport->inventoryResponses[] = new LiteLlmResponse(200, json_encode([
+            'data' => [
+                [
+                    'id' => 'google/gemma-4-e4b',
+                    'type' => 'vlm',
+                    'state' => 'not-loaded',
+                    'quantization' => '8bit',
+                    'path' => '/Users/private/models/gemma',
+                ],
+                [
+                    'id' => 'text-embedding-nomic-embed-text-v1.5',
+                    'type' => 'embeddings',
+                    'state' => 'loaded',
+                    'quantization' => 'Q4_K_M',
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR), 7);
+
+        $inventory = (new LmStudioModelService($transport))->inventory(settings());
+
+        assertSame(null, $inventory['message']);
+        assertSame([
+            [
+                'id' => 'google/gemma-4-e4b',
+                'type' => 'vlm',
+                'state' => 'not-loaded',
+                'quantization' => '8bit',
+            ],
+            [
+                'id' => 'text-embedding-nomic-embed-text-v1.5',
+                'type' => 'embeddings',
+                'state' => 'loaded',
+                'quantization' => 'Q4_K_M',
+            ],
+        ], $inventory['models']);
+        assertSame(['http://host.docker.internal:1234'], $transport->inventoryCalls);
+        assertSame([], $transport->calls);
+        assertTrue(
+            ! str_contains(json_encode($inventory, JSON_THROW_ON_ERROR), '/Users/private/models/gemma'),
+            'model path leaked',
+        );
+    });
+
+    test('LM Studio inventory needs a server URL and never probes without one', function (): void {
+        ExtensionSettingsRegistry::$settings = ['litellm_base_url' => 'http://host.docker.internal:4000'];
+        $transport = new FakeLiteLlmTransport();
+
+        $inventory = (new LmStudioModelService($transport))->inventory(settings());
+
+        assertSame([], $inventory['models']);
+        assertTrue(str_contains((string) $inventory['message'], 'lmstudio_base_url'), 'missing setup message');
+        assertSame([], $transport->inventoryCalls);
+
+        ExtensionSettingsRegistry::$settings = ['lmstudio_base_url' => 'http://host.docker.internal:1234/api/v0'];
+        $invalid = (new LmStudioModelService($transport))->inventory(settings());
+
+        assertSame([], $invalid['models']);
+        assertTrue(str_contains((string) $invalid['message'], 'lmstudio_base_url'), 'path rejected');
+        assertSame([], $transport->inventoryCalls);
+    });
+
+    test('LM Studio inventory reports unreachable and error responses', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'lmstudio_base_url' => 'http://host.docker.internal:1234',
+        ];
+        $transport = new FakeLiteLlmTransport();
+        $transport->inventoryResponses[] = new LiteLlmResponse(0, '', 0, 'transport_error');
+        $transport->inventoryResponses[] = new LiteLlmResponse(503, '{}', 4);
+        $transport->inventoryResponses[] = new LiteLlmResponse(200, '{"data":"nope"}', 2);
+
+        $service = new LmStudioModelService($transport);
+
+        $unreachable = $service->inventory(settings());
+        assertSame([], $unreachable['models']);
+        assertTrue(str_contains((string) $unreachable['message'], 'could not be reached'), 'unreachable message');
+
+        $error = $service->inventory(settings());
+        assertSame([], $error['models']);
+        assertTrue(str_contains((string) $error['message'], 'HTTP 503'), 'status message');
+
+        $invalid = $service->inventory(settings());
+        assertSame([], $invalid['models']);
+        assertSame('LM Studio returned an invalid model list.', $invalid['message']);
+    });
+
+    test('LM Studio inventory is served by its own root-admin endpoint', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'lmstudio_base_url' => 'http://host.docker.internal:1234',
+        ];
+        $transport = new FakeLiteLlmTransport();
+        $transport->inventoryResponses[] = new LiteLlmResponse(200, json_encode([
+            'data' => [
+                ['id' => 'google/gemma-4-e4b', 'type' => 'vlm', 'state' => 'not-loaded', 'quantization' => '8bit'],
+            ],
+        ], JSON_THROW_ON_ERROR), 3);
+
+        $controller = new LmStudioModelsController(new LmStudioModelService($transport));
+
+        $nonRoot = $controller(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = false; }),
+            service('sk-test'),
+            settings(),
+        );
+        assertSame(403, $nonRoot->getStatusCode());
+        assertSame([], $transport->inventoryCalls);
+
+        $notMapped = $controller(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            new LaunchpadService(8, \Illuminate\Support\Facades\Crypt::encryptString('sk-test'), 'link', null),
+            settings(),
+        );
+        assertSame(404, $notMapped->getStatusCode());
+        assertSame([], $transport->inventoryCalls);
+
+        $response = $controller(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            service('sk-test'),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(200, $response->getStatusCode());
+        assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
+        assertSame(null, $body['message']);
+        assertSame('google/gemma-4-e4b', $body['models'][0]['id']);
+        assertSame('not-loaded', $body['models'][0]['state']);
+        assertSame(1, count($transport->inventoryCalls));
     });
 
     if ($failures !== []) {

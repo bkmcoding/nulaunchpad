@@ -24,7 +24,7 @@ import (
 
 const (
 	APIVersion            = "1.3"
-	AgentVersion          = "0.5.1"
+	AgentVersion          = "0.6.0"
 	SigningRevision       = 2
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second

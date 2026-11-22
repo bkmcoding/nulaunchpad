@@ -127,7 +127,7 @@ func (s Source) post(
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", "nulaunchpad-agent/0.5.1")
+	request.Header.Set("User-Agent", "nulaunchpad-agent/0.6.0")
 
 	client := s.Client
 	if client == nil {

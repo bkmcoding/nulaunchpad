@@ -170,11 +170,18 @@ export async function getAdminLmStudioModels(serviceId: number): Promise<LmStudi
 export async function loadAdminLmStudioModel(
     serviceId: number,
     model: string,
-    override = false
+    override = false,
+    contextLength: number | null = null,
+    flashAttention = false
 ): Promise<LmStudioControlResponse> {
     const { data } = await http.post<LmStudioControlResponse>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/load`,
-        { model, override }
+        {
+            model,
+            override,
+            ...(contextLength === null ? {} : { context_length: contextLength }),
+            ...(flashAttention ? { flash_attention: true } : {}),
+        }
     );
 
     return data;

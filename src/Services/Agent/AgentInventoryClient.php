@@ -19,7 +19,13 @@ interface AgentInventoryClient
      */
     public function hostMetrics(): array;
 
-    public function startModelControl(string $serviceId, string $action, string $identifier): AgentOperation;
+    public function startModelControl(
+        string $serviceId,
+        string $action,
+        string $identifier,
+        ?int $contextLength = null,
+        bool $flashAttention = false,
+    ): AgentOperation;
 
     public function modelOperation(string $operationId): AgentOperation;
 }

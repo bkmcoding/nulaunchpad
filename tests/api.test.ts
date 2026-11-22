@@ -123,4 +123,15 @@ describe('loadAdminLmStudioModel', () => {
             { model: 'local-llm', override: true }
         );
     });
+
+    it('sends context length and flash attention when provided', async () => {
+        post.mockResolvedValueOnce({ data: { operation: null, result: null } });
+
+        await loadAdminLmStudioModel(7, 'local-llm', false, 4096, true);
+
+        expect(post).toHaveBeenCalledWith(
+            '/api/admin/extensions/nulaunchpad/services/7/lmstudio-models/load',
+            { model: 'local-llm', override: false, context_length: 4096, flash_attention: true }
+        );
+    });
 });

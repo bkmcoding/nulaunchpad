@@ -30,6 +30,7 @@ const (
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second
 	defaultPollInterval   = 250 * time.Millisecond
+	maxContextLength      = 10_000_000
 )
 
 var (
@@ -329,8 +330,10 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 	}
 
 	var payload struct {
-		Model      string `json:"model"`
-		InstanceID string `json:"instance_id"`
+		Model          string `json:"model"`
+		InstanceID     string `json:"instance_id"`
+		ContextLength  *int64 `json:"context_length"`
+		FlashAttention *bool  `json:"flash_attention"`
 	}
 	if len(body) == 0 || json.Unmarshal(body, &payload) != nil {
 		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "The request body must be a JSON object naming a model or instance.")
@@ -343,6 +346,12 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 	}
 	if identifier == "" {
 		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_model", "The model or instance identifier is not valid.")
+		return
+	}
+
+	if action == "load" && payload.ContextLength != nil &&
+		(*payload.ContextLength < 1 || *payload.ContextLength > maxContextLength) {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "context_length must be between 1 and 10000000.")
 		return
 	}
 
@@ -376,13 +385,18 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 	operation, _ = s.Operations.GetAny(operation.ID)
 	s.writeOperation(w, verified.RequestID, operation, http.StatusAccepted)
 
-	go s.executeModelControl(operation.ID, *service.Models, action, identifier)
+	options := inventory.LoadOptions{}
+	if action == "load" {
+		options.ContextLength = payload.ContextLength
+		options.FlashAttention = payload.FlashAttention
+	}
+	go s.executeModelControl(operation.ID, *service.Models, action, identifier, options)
 }
 
 // executeModelControl runs one queued LM Studio control action. The load
 // timeout belongs to this background context, not to the HTTP request that
 // accepted the operation.
-func (s *Server) executeModelControl(operationID string, target config.ModelsConfig, action, identifier string) {
+func (s *Server) executeModelControl(operationID string, target config.ModelsConfig, action, identifier string, options inventory.LoadOptions) {
 	operation, ok := s.Operations.GetAny(operationID)
 	if !ok || operation.State != operations.Queued {
 		return
@@ -398,7 +412,7 @@ func (s *Server) executeModelControl(operationID string, target config.ModelsCon
 
 	var message string
 	if action == "load" {
-		_, message = s.Inventory.Load(ctx, target, identifier)
+		_, message = s.Inventory.Load(ctx, target, identifier, options)
 	} else {
 		_, message = s.Inventory.Unload(ctx, target, identifier)
 	}

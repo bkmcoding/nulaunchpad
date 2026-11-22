@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, httpErrorToHuman, toast } from '@pterodactyl/sdk';
+import { Badge, Button, Input, Switch, httpErrorToHuman, toast } from '@pterodactyl/sdk';
 import {
     getAgentMetrics,
     getAdminLiteLlmModelMap,
@@ -20,7 +20,13 @@ import type {
 import { ServiceSection } from './ServicePrimitives';
 
 type TrackedOperation = { id: string; action: 'load' | 'unload'; model: string };
-type LoadRequest = { model: string; override: boolean };
+type LoadRequest = {
+    model: string;
+    override: boolean;
+    contextLength: number | null;
+    flashAttention: boolean;
+};
+type LoadDraft = { contextLength: string; flashAttention: boolean };
 type FitConflict = { model: string; message: string };
 
 function isTerminalOperation(state: LmStudioOperationState): boolean {
@@ -38,6 +44,7 @@ export function LmStudioModelsSection({
     const [tracked, setTracked] = useState<TrackedOperation | null>(null);
     const [conflict, setConflict] = useState<string | null>(null);
     const [fitConflict, setFitConflict] = useState<FitConflict | null>(null);
+    const [loadDrafts, setLoadDrafts] = useState<Record<string, LoadDraft>>({});
     const inventoryQuery = useQuery({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
         queryFn: () => getAdminLmStudioModels(serviceId),
@@ -62,6 +69,34 @@ export function LmStudioModelsSection({
     const loadMemory = metricsQuery.data?.model_load;
     const reserveBytes = loadMemory?.memory_reserve_bytes ?? 0;
     const usableBytes = loadMemory ? loadMemory.usable_memory_bytes : availableBytes;
+    const draftFor = (model: LmStudioModel): LoadDraft =>
+        loadDrafts[model.id] ?? { contextLength: '', flashAttention: false };
+    const updateDraft = (model: LmStudioModel, patch: Partial<LoadDraft>) => {
+        setLoadDrafts((current) => ({
+            ...current,
+            [model.id]: {
+                ...(current[model.id] ?? { contextLength: '', flashAttention: false }),
+                ...patch,
+            },
+        }));
+    };
+    const contextFor = (model: LmStudioModel): number | null => {
+        const value = Number.parseInt(draftFor(model).contextLength, 10);
+        if (!Number.isFinite(value) || value <= 0) {
+            return null;
+        }
+        const max = typeof model.max_context_length === 'number' && model.max_context_length > 0
+            ? model.max_context_length
+            : null;
+
+        return max === null ? value : Math.min(value, max);
+    };
+    const loadPayload = (model: LmStudioModel, override: boolean): LoadRequest => ({
+        model: model.id,
+        override,
+        contextLength: contextFor(model),
+        flashAttention: draftFor(model).flashAttention,
+    });
     const refreshInventory = () => queryClient.invalidateQueries({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
     });
@@ -85,8 +120,8 @@ export function LmStudioModelsSection({
         void refreshInventory();
     };
     const load = useMutation({
-        mutationFn: ({ model, override }: LoadRequest) =>
-            loadAdminLmStudioModel(serviceId, model, override),
+        mutationFn: ({ model, override, contextLength, flashAttention }: LoadRequest) =>
+            loadAdminLmStudioModel(serviceId, model, override, contextLength, flashAttention),
         onMutate: () => {
             setConflict(null);
             setFitConflict(null);
@@ -254,6 +289,10 @@ export function LmStudioModelsSection({
                         </span>
                     )}
                 </div>
+                <p className="nlp:mt-2 nlp:text-xs nlp:text-muted-foreground">
+                    The fit estimate compares the model file size with usable memory and ignores the KV
+                    cache, which grows with the context length you choose.
+                </p>
                 {fitConflict ? (
                     <div
                         role="status"
@@ -269,9 +308,18 @@ export function LmStudioModelsSection({
                             type="button"
                             disabled={busy}
                             onClick={() => {
-                                const model = fitConflict.model;
+                                const target = inventoryModels.find((entry) => entry.id === fitConflict.model);
                                 setFitConflict(null);
-                                load.mutate({ model, override: true });
+                                load.mutate(
+                                    target
+                                        ? loadPayload(target, true)
+                                        : {
+                                            model: fitConflict.model,
+                                            override: true,
+                                            contextLength: null,
+                                            flashAttention: false,
+                                        }
+                                );
                             }}
                         >
                             Load anyway
@@ -333,6 +381,7 @@ export function LmStudioModelsSection({
                                         ? model.size_bytes
                                         : null;
                                     const context = contextLabel(model);
+                                    const draft = draftFor(model);
                                     const fits = sizeBytes === null || usableBytes === null
                                         ? null
                                         : sizeBytes <= usableBytes;
@@ -387,17 +436,39 @@ export function LmStudioModelsSection({
                                                         {isRowUnloading ? 'Unloading…' : 'Unload'}
                                                     </Button>
                                                 ) : (
-                                                    <Button
-                                                        size="xsmall"
-                                                        type="button"
-                                                        isSecondary={overrideFit}
-                                                        aria-label={overrideFit ? `Load ${model.id} anyway` : `Load ${model.id}`}
-                                                        aria-busy={isRowLoading || undefined}
-                                                        disabled={busy}
-                                                        onClick={() => load.mutate({ model: model.id, override: overrideFit })}
-                                                    >
-                                                        {isRowLoading ? 'Loading…' : overrideFit ? 'Load anyway' : 'Load'}
-                                                    </Button>
+                                                    <div className="nlp:flex nlp:flex-col nlp:items-end nlp:gap-2">
+                                                        <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
+                                                            <Input
+                                                                type="number"
+                                                                min={1}
+                                                                max={model.max_context_length ?? undefined}
+                                                                step={1}
+                                                                value={draft.contextLength}
+                                                                placeholder={model.max_context_length
+                                                                    ? `max ${formatTokens(model.max_context_length)}`
+                                                                    : 'Context'}
+                                                                aria-label={`Context length for ${model.id}`}
+                                                                className="nlp:w-28"
+                                                                onChange={(event) => updateDraft(model, { contextLength: event.target.value })}
+                                                            />
+                                                            <Switch
+                                                                checked={draft.flashAttention}
+                                                                onChange={(checked) => updateDraft(model, { flashAttention: checked })}
+                                                                label="Flash attention"
+                                                            />
+                                                        </div>
+                                                        <Button
+                                                            size="xsmall"
+                                                            type="button"
+                                                            isSecondary={overrideFit}
+                                                            aria-label={overrideFit ? `Load ${model.id} anyway` : `Load ${model.id}`}
+                                                            aria-busy={isRowLoading || undefined}
+                                                            disabled={busy}
+                                                            onClick={() => load.mutate(loadPayload(model, overrideFit))}
+                                                        >
+                                                            {isRowLoading ? 'Loading…' : overrideFit ? 'Load anyway' : 'Load'}
+                                                        </Button>
+                                                    </div>
                                                 )}
                                             </td>
                                         </tr>

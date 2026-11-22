@@ -190,6 +190,9 @@ namespace {
         /** @var list<int> */
         public array $loadTimeouts = [];
 
+        /** @var list<array{context_length: int|null, flash_attention: bool}> */
+        public array $loadOptions = [];
+
         /** @var list<LiteLlmResponse> */
         public array $controlResponses = [];
 
@@ -200,10 +203,16 @@ namespace {
             return array_shift($this->inventoryResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
         }
 
-        public function loadModel(string $baseUrl, string $model, int $timeoutMs): LiteLlmResponse
-        {
+        public function loadModel(
+            string $baseUrl,
+            string $model,
+            int $timeoutMs,
+            ?int $contextLength = null,
+            bool $flashAttention = false,
+        ): LiteLlmResponse {
             $this->controlCalls[] = ['action' => 'load', 'base' => $baseUrl, 'identifier' => $model];
             $this->loadTimeouts[] = $timeoutMs;
+            $this->loadOptions[] = ['context_length' => $contextLength, 'flash_attention' => $flashAttention];
 
             return array_shift($this->controlResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
         }
@@ -314,9 +323,18 @@ namespace {
 
         public ?AgentException $controlError = null;
 
-        public function startModelControl(string $serviceId, string $action, string $identifier): AgentOperation
-        {
+        /** @var list<array{context_length: int|null, flash_attention: bool}> */
+        public array $controlOptions = [];
+
+        public function startModelControl(
+            string $serviceId,
+            string $action,
+            string $identifier,
+            ?int $contextLength = null,
+            bool $flashAttention = false,
+        ): AgentOperation {
             $this->controlCalls[] = ['action' => $action, 'service' => $serviceId, 'identifier' => $identifier];
+            $this->controlOptions[] = ['context_length' => $contextLength, 'flash_attention' => $flashAttention];
 
             if ($this->controlError !== null) {
                 throw $this->controlError;
@@ -1586,6 +1604,92 @@ PHP;
         $service->load(settings(), 'local-llm');
 
         assertSame([10000, 600000], $http->loadTimeouts);
+    });
+
+    test('LM Studio direct load forwards context length and flash attention', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->inventoryResponses[] = new LiteLlmResponse(200, json_encode([
+            'data' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 32768,
+            ]],
+        ], JSON_THROW_ON_ERROR), 5);
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm","status":"loaded"}', 5);
+
+        (new LmStudioModelService($http))->load(settings(), 'local-llm', 65536, true);
+
+        assertSame(
+            [['context_length' => 32768, 'flash_attention' => true]],
+            $http->loadOptions,
+        );
+    });
+
+    test('LM Studio agent load forwards context length and flash attention', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['inventory.http', 'models.control']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 8192,
+            ]],
+        ];
+
+        (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->load(settings(), 'local-llm', 16384, true);
+
+        assertSame(
+            [['context_length' => 8192, 'flash_attention' => true]],
+            $agent->controlOptions,
+        );
+    });
+
+    test('LM Studio model load controller forwards context length and flash attention', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['inventory.http', 'models.control']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 4096,
+            ]],
+        ];
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+
+        $response = $controller->load(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['model' => 'local-llm', 'context_length' => 100000, 'flash_attention' => true],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+
+        assertSame(202, $response->getStatusCode());
+        assertSame(
+            [['context_length' => 4096, 'flash_attention' => true]],
+            $agent->controlOptions,
+        );
     });
 
     test('LM Studio direct load and unload report distinct timeouts', function (): void {

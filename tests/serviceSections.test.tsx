@@ -532,7 +532,7 @@ describe('service page sections', () => {
         await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
 
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false);
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, null, false);
         });
         await waitFor(() => {
             expect(getAdminLmStudioModels).toHaveBeenCalledTimes(2);
@@ -637,7 +637,7 @@ describe('service page sections', () => {
         await user.click(screen.getByRole('button', { name: 'Load local-llm anyway' }));
 
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true);
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, null, false);
         });
     });
 
@@ -666,7 +666,7 @@ describe('service page sections', () => {
 
         await user.click(screen.getByRole('button', { name: 'Load anyway' }));
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true);
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, null, false);
         });
     });
 
@@ -742,6 +742,33 @@ describe('service page sections', () => {
 
         expect(await screen.findByText(/32,768 of 131,072 context/)).toBeInTheDocument();
         expect(screen.getByText(/8,192 max context/)).toBeInTheDocument();
+    });
+
+    it('sends context length and flash attention with a load', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                {
+                    id: 'local-llm',
+                    type: 'llm',
+                    state: 'not-loaded',
+                    quantization: 'Q4',
+                    size_bytes: null,
+                    max_context_length: 32768,
+                },
+            ],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.type(await screen.findByLabelText('Context length for local-llm'), '65536');
+        await user.click(screen.getByLabelText('Flash attention'));
+        await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, 32768, true);
+        });
     });
 
     it('shows the host agent effective load timeout from the inventory', async () => {

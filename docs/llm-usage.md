@@ -193,10 +193,13 @@ load is asynchronous: the Panel gets an operation immediately, polls
 finishes, so no proxy request waits for the model. Before queueing, it compares
 the model's size (from the LM Studio CLI index) with currently available host
 memory minus `agent_model_memory_reserve_mb` (2048 MiB by default, kept free for
-macOS and other applications). If the model still cannot fit, the Models tab
-shows the estimate and marks the row **Won't fit in <usable> usable** (for
-example, **Won't fit in 30.0 GiB usable**).
-**Load anyway** explicitly overrides the fit check and queues the model.
+macOS and other applications). The estimate uses the model file size only and
+ignores the KV cache, which grows with the context length. If the model still
+cannot fit, the Models tab shows the estimate and marks the row **Won't fit in
+<usable> usable** (for example, **Won't fit in 30.0 GiB usable**).
+**Load anyway** explicitly overrides the fit check and queues the model. A load
+can also pass `context_length`, capped at the model's reported maximum, and
+`flash_attention`; both reach LM Studio through the agent or directly.
 The host agent's own `models.load_timeout_ms` (180000 ms by default) bounds its
 background load and unload, and the Models tab shows that effective value. The
 Panel's `agent_model_load_timeout_ms` applies only to direct loads; a direct

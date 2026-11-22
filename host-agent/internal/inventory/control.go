@@ -36,6 +36,13 @@ const LoadTimeoutMessage = "LM Studio did not answer before the load timeout. Th
 // model may still be loading when they asked to unload it.
 const UnloadTimeoutMessage = "LM Studio did not answer before the unload timeout. The model may still be loaded."
 
+// LoadOptions carries the optional LM Studio load settings a caller may pass
+// through. Both are omitted from the upstream body when unset.
+type LoadOptions struct {
+	ContextLength  *int64
+	FlashAttention *bool
+}
+
 // ControlResult is the allowlisted view of an LM Studio load or unload
 // response. Only identifiers, state, and load duration leave the host.
 type ControlResult struct {
@@ -48,13 +55,19 @@ type ControlResult struct {
 // Load asks LM Studio to load one model into memory. The identifier travels in
 // the JSON body, never in the URL, so the request cannot address another host
 // or path.
-func (s Source) Load(ctx context.Context, target config.ModelsConfig, model string) (ControlResult, string) {
+func (s Source) Load(ctx context.Context, target config.ModelsConfig, model string, options LoadOptions) (ControlResult, string) {
 	model = Identifier(model)
 	if model == "" {
 		return ControlResult{}, "The model identifier is not valid."
 	}
 
-	payload := map[string]string{"model": model}
+	payload := map[string]any{"model": model}
+	if options.ContextLength != nil {
+		payload["context_length"] = *options.ContextLength
+	}
+	if options.FlashAttention != nil {
+		payload["flash_attention"] = *options.FlashAttention
+	}
 	status, instanceID, loadTime, message := s.post(
 		ctx, target, loadPath, payload, target.EffectiveLoadTimeoutMS(), LoadTimeoutMessage,
 	)
@@ -82,7 +95,7 @@ func (s Source) Unload(ctx context.Context, target config.ModelsConfig, instance
 		return ControlResult{}, "The instance identifier is not valid."
 	}
 
-	payload := map[string]string{"instance_id": instanceID}
+	payload := map[string]any{"instance_id": instanceID}
 	status, returnedInstance, _, message := s.post(
 		ctx, target, unloadPath, payload, target.EffectiveLoadTimeoutMS(), UnloadTimeoutMessage,
 	)
@@ -108,7 +121,7 @@ func (s Source) post(
 	ctx context.Context,
 	target config.ModelsConfig,
 	path string,
-	payload map[string]string,
+	payload map[string]any,
 	timeoutMS int,
 	timeoutMessage string,
 ) (string, string, *float64, string) {

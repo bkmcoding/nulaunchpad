@@ -22,9 +22,22 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
         return $this->send('GET', $baseUrl, '/api/v0/models', null);
     }
 
-    public function loadModel(string $baseUrl, string $model, int $timeoutMs): LiteLlmResponse
-    {
-        return $this->send('POST', $baseUrl, '/api/v1/models/load', null, ['model' => $model], $timeoutMs);
+    public function loadModel(
+        string $baseUrl,
+        string $model,
+        int $timeoutMs,
+        ?int $contextLength = null,
+        bool $flashAttention = false,
+    ): LiteLlmResponse {
+        $payload = ['model' => $model];
+        if ($contextLength !== null) {
+            $payload['context_length'] = $contextLength;
+        }
+        if ($flashAttention) {
+            $payload['flash_attention'] = true;
+        }
+
+        return $this->send('POST', $baseUrl, '/api/v1/models/load', null, $payload, $timeoutMs);
     }
 
     /**

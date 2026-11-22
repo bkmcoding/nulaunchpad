@@ -71,15 +71,24 @@ final class HostAgentClient implements AgentInventoryClient
      * with an operation immediately and runs the control call in the
      * background, so this request never waits for a model load.
      */
-    public function startModelControl(string $serviceId, string $action, string $identifier): AgentOperation
-    {
+    public function startModelControl(
+        string $serviceId,
+        string $action,
+        string $identifier,
+        ?int $contextLength = null,
+        bool $flashAttention = false,
+    ): AgentOperation {
         if (! in_array($action, ['load', 'unload'], true)) {
             throw new AgentException('invalid_action', 'Only load and unload are supported.', 422);
         }
 
         $this->assertServiceId($serviceId);
         $payload = $action === 'load'
-            ? ['model' => $this->identifier($identifier)]
+            ? array_filter([
+                'model' => $this->identifier($identifier),
+                'context_length' => $contextLength,
+                'flash_attention' => $flashAttention ? true : null,
+            ], static fn (mixed $value): bool => $value !== null)
             : ['instance_id' => $this->identifier($identifier)];
         $requestId = HostAgentSigner::requestId();
 

@@ -645,6 +645,98 @@ func TestModelControlRecordsAnUnloadTimeout(t *testing.T) {
 	}
 }
 
+func TestModelControlPassesLoadOptions(t *testing.T) {
+	requests := make(chan map[string]any, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode load body: %v", err)
+		}
+		requests <- body
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"instance_id":"local-llm","status":"loaded"}`))
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	load := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440030", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a30", `{"model":"local-llm","context_length":32768,"flash_attention":true}`)
+	if load.StatusCode != http.StatusAccepted {
+		t.Fatalf("load status = %d: %s", load.StatusCode, readRaw(t, load))
+	}
+	loadID := readJSON(t, load)["operation"].(map[string]any)["id"].(string)
+
+	terminal := waitForModelOperation(t, httpServer.URL, loadID, 3*time.Second)
+	if terminal["state"] != "succeeded" {
+		t.Fatalf("load operation = %#v", terminal)
+	}
+
+	select {
+	case body := <-requests:
+		if body["model"] != "local-llm" || body["context_length"] != float64(32768) || body["flash_attention"] != true {
+			t.Fatalf("upstream load body = %#v", body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the backend never saw the load request")
+	}
+}
+
+func TestModelControlRejectsInvalidContextLength(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"instance_id":"local-llm","status":"loaded"}`))
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	for index, body := range []string{
+		`{"model":"local-llm","context_length":0}`,
+		`{"model":"local-llm","context_length":10000001}`,
+	} {
+		requestID := fmt.Sprintf("8f14e45f-ceea-467f-a8d3-1b1f0f0b7a3%d", index)
+		response := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440031", testNonce(t), requestID, body)
+		if response.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("body %s status = %d, want 422: %s", body, response.StatusCode, readRaw(t, response))
+		}
+	}
+}
+
 func TestModelControlRejectsInvalidRequests(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

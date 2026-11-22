@@ -17,6 +17,8 @@ final class LmStudioModelService
 
     public const MAX_MEMORY_RESERVE_MB = 1048576;
 
+    public const MAX_CONTEXT_LENGTH = 10000000;
+
     public const DEFAULT_LOAD_TIMEOUT_MS = 180000;
 
     public const MIN_LOAD_TIMEOUT_MS = 10000;
@@ -103,9 +105,19 @@ final class LmStudioModelService
      *     }|null
      * }
      */
-    public function load(ExtensionSettingsRegistry $settings, string $model): array
-    {
-        return $this->control($settings, 'load', $model);
+    public function load(
+        ExtensionSettingsRegistry $settings,
+        string $model,
+        ?int $contextLength = null,
+        bool $flashAttention = false,
+    ): array {
+        return $this->control(
+            $settings,
+            'load',
+            $model,
+            $this->clampContextLength($settings, $model, $contextLength),
+            $flashAttention,
+        );
     }
 
     /**
@@ -287,8 +299,42 @@ final class LmStudioModelService
      *     }|null
      * }
      */
-    private function control(ExtensionSettingsRegistry $settings, string $action, string $identifier): array
-    {
+    /**
+     * Cap a requested context length at the model's reported maximum. The
+     * inventory is read only when a context length was supplied, so an
+     * ordinary load does not pay for an extra round trip.
+     */
+    private function clampContextLength(
+        ExtensionSettingsRegistry $settings,
+        string $model,
+        ?int $contextLength,
+    ): ?int {
+        if ($contextLength === null) {
+            return null;
+        }
+
+        $requested = max(1, min(self::MAX_CONTEXT_LENGTH, $contextLength));
+        $inventory = $this->inventory($settings);
+
+        foreach ($inventory['models'] as $entry) {
+            if (is_array($entry)
+                && ($entry['id'] ?? null) === $model
+                && is_numeric($entry['max_context_length'] ?? null)
+                && (int) $entry['max_context_length'] > 0) {
+                return min($requested, (int) $entry['max_context_length']);
+            }
+        }
+
+        return $requested;
+    }
+
+    private function control(
+        ExtensionSettingsRegistry $settings,
+        string $action,
+        string $identifier,
+        ?int $contextLength = null,
+        bool $flashAttention = false,
+    ): array {
         $identifier = $this->text($identifier, 200);
 
         if ($identifier === null) {
@@ -299,7 +345,7 @@ final class LmStudioModelService
         $agentServiceId = $config->get('agent_lmstudio_service_id', '');
 
         if (is_string($agentServiceId) && $agentServiceId !== '') {
-            return $this->agentControl($settings, $agentServiceId, $action, $identifier);
+            return $this->agentControl($settings, $agentServiceId, $action, $identifier, $contextLength, $flashAttention);
         }
 
         $base = HttpUrl::origin($config->get('lmstudio_base_url', ''));
@@ -316,7 +362,7 @@ final class LmStudioModelService
         $loadTimeout = min(self::MAX_LOAD_TIMEOUT_MS, max(self::MIN_LOAD_TIMEOUT_MS, $loadTimeout));
 
         $response = $action === 'load'
-            ? $this->transport->loadModel($base, $identifier, $loadTimeout)
+            ? $this->transport->loadModel($base, $identifier, $loadTimeout, $contextLength, $flashAttention)
             : $this->transport->unloadModel($base, $identifier);
 
         if ($response->error !== null || $response->status === 0) {
@@ -383,8 +429,14 @@ final class LmStudioModelService
      *     }|null
      * }
      */
-    private function agentControl(ExtensionSettingsRegistry $settings, string $serviceId, string $action, string $identifier): array
-    {
+    private function agentControl(
+        ExtensionSettingsRegistry $settings,
+        string $serviceId,
+        string $action,
+        string $identifier,
+        ?int $contextLength = null,
+        bool $flashAttention = false,
+    ): array {
         try {
             $client = $this->agentClient($settings);
             $host = $client->host();
@@ -401,7 +453,7 @@ final class LmStudioModelService
         }
 
         try {
-            $operation = $client->startModelControl($serviceId, $action, $identifier);
+            $operation = $client->startModelControl($serviceId, $action, $identifier, $contextLength, $flashAttention);
         } catch (AgentException $exception) {
             if ($exception->errorCode === 'control_in_progress') {
                 // Keep the 409 so the Panel can show the conflict instead of

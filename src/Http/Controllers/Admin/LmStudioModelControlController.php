@@ -85,10 +85,14 @@ class LmStudioModelControlController
         ];
         if ($action === 'load') {
             $rules['override'] = ['sometimes', 'boolean'];
+            $rules['context_length'] = ['sometimes', 'integer', 'min:1', 'max:'.LmStudioModelService::MAX_CONTEXT_LENGTH];
+            $rules['flash_attention'] = ['sometimes', 'boolean'];
         }
         $validated = $request->validate($rules);
         $identifier = (string) $validated[$field];
         $override = (bool) ($validated['override'] ?? false);
+        $contextLength = isset($validated['context_length']) ? (int) $validated['context_length'] : null;
+        $flashAttention = (bool) ($validated['flash_attention'] ?? false);
 
         if ($action === 'load') {
             $conflict = $this->models->memoryConflict($settings, $identifier, $override);
@@ -100,7 +104,7 @@ class LmStudioModelControlController
 
         try {
             $result = $action === 'load'
-                ? $this->models->load($settings, $identifier)
+                ? $this->models->load($settings, $identifier, $contextLength, $flashAttention)
                 : $this->models->unload($settings, $identifier);
         } catch (AgentException $exception) {
             return $this->error(

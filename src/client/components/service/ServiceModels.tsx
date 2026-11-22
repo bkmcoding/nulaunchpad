@@ -961,7 +961,7 @@ export function LmStudioModelsSection({
                         settings apply to this model&apos;s next Load or Swap.
                     </p>
                     <div className="nlp:grid nlp:gap-1.5">
-                        <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                        <div className="nlp:relative nlp:flex nlp:items-center nlp:gap-1.5">
                             <label htmlFor="nlp-load-context" className="nlp:text-sm nlp:font-medium">
                                 Context length
                             </label>
@@ -991,7 +991,7 @@ export function LmStudioModelsSection({
                     </div>
                     <div className="nlp:grid nlp:gap-4 nlp:sm:grid-cols-2">
                         <div className="nlp:grid nlp:gap-1.5">
-                            <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                            <div className="nlp:relative nlp:flex nlp:items-center nlp:gap-1.5">
                                 <label htmlFor="nlp-load-flash" className="nlp:text-sm nlp:font-medium">
                                     Flash attention
                                 </label>
@@ -1015,11 +1015,11 @@ export function LmStudioModelsSection({
                             </select>
                         </div>
                         <div className="nlp:grid nlp:gap-1.5">
-                            <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                            <div className="nlp:relative nlp:flex nlp:items-center nlp:gap-1.5">
                                 <label htmlFor="nlp-load-kv" className="nlp:text-sm nlp:font-medium">
                                     KV cache
                                 </label>
-                                <InfoHint label="About KV cache placement">
+                                <InfoHint label="About KV cache placement" align="end">
                                     Default lets LM Studio decide. GPU keeps the cache in VRAM for speed;
                                     RAM frees VRAM but can be slower.
                                 </InfoHint>
@@ -1041,7 +1041,7 @@ export function LmStudioModelsSection({
                     </div>
                     <div className="nlp:grid nlp:gap-4 nlp:sm:grid-cols-2">
                         <div className="nlp:grid nlp:gap-1.5">
-                            <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                            <div className="nlp:relative nlp:flex nlp:items-center nlp:gap-1.5">
                                 <label htmlFor="nlp-load-eval-batch" className="nlp:text-sm nlp:font-medium">
                                     Eval batch size
                                 </label>
@@ -1064,11 +1064,11 @@ export function LmStudioModelsSection({
                             />
                         </div>
                         <div className="nlp:grid nlp:gap-1.5">
-                            <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                            <div className="nlp:relative nlp:flex nlp:items-center nlp:gap-1.5">
                                 <label htmlFor="nlp-load-experts" className="nlp:text-sm nlp:font-medium">
                                     Expert count
                                 </label>
-                                <InfoHint label="About expert count">
+                                <InfoHint label="About expert count" align="end">
                                     Only for Mixture-of-Experts models. Leave blank for LM Studio&apos;s
                                     default; fewer experts use less memory.
                                 </InfoHint>
@@ -1089,20 +1089,23 @@ export function LmStudioModelsSection({
                     </div>
                 </div>
                 <Dialog.Footer>
-                    <Button
-                        isSecondary
-                        type="button"
-                        disabled={!hasDraftOverrides(optionsDraft)}
-                        onClick={resetOptions}
-                    >
-                        Reset to defaults
-                    </Button>
-                    <Button isSecondary type="button" onClick={closeOptions}>
-                        Cancel
-                    </Button>
-                    <Button type="button" onClick={saveOptions}>
-                        Save settings
-                    </Button>
+                    <div className="nlp:flex nlp:w-full nlp:flex-wrap nlp:justify-end nlp:gap-2">
+                        <Button
+                            isSecondary
+                            type="button"
+                            className="nlp:whitespace-nowrap"
+                            disabled={!hasDraftOverrides(optionsDraft)}
+                            onClick={resetOptions}
+                        >
+                            Reset to defaults
+                        </Button>
+                        <Button isSecondary type="button" className="nlp:whitespace-nowrap" onClick={closeOptions}>
+                            Cancel
+                        </Button>
+                        <Button type="button" className="nlp:whitespace-nowrap" onClick={saveOptions}>
+                            Save settings
+                        </Button>
+                    </div>
                 </Dialog.Footer>
             </Dialog>
             <Dialog
@@ -1238,7 +1241,15 @@ function estimateFitLabel(estimate: LmStudioEstimate, usableBytes: number | null
         : `won't fit in ${formatBytes(usableBytes)} usable`;
 }
 
-function InfoHint({ label, children }: { label: string; children: ReactNode }) {
+function InfoHint({
+    label,
+    children,
+    align = 'start',
+}: {
+    label: string;
+    children: ReactNode;
+    align?: 'start' | 'end';
+}) {
     const tooltipId = useId();
 
     return (
@@ -1247,13 +1258,17 @@ function InfoHint({ label, children }: { label: string; children: ReactNode }) {
             aria-label={label}
             aria-describedby={tooltipId}
             tabIndex={0}
-            className="nlp:group nlp:relative nlp:inline-flex nlp:cursor-help nlp:align-middle"
+            className="nlp:group nlp:inline-flex nlp:cursor-help nlp:align-middle"
         >
             <Info className="nlp:size-3.5 nlp:text-muted-foreground" aria-hidden />
             <span
                 id={tooltipId}
                 role="tooltip"
-                className="nlp:pointer-events-none nlp:absolute nlp:bottom-full nlp:left-0 nlp:z-30 nlp:mb-2 nlp:hidden nlp:w-64 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-card nlp:p-2 nlp:text-xs nlp:font-normal nlp:normal-case nlp:leading-snug nlp:tracking-normal nlp:text-card-foreground nlp:shadow-lg nlp:group-hover:block nlp:group-focus:block"
+                className={`nlp:pointer-events-none nlp:absolute nlp:bottom-full nlp:z-30 nlp:mb-2 nlp:hidden nlp:w-64 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-card nlp:p-2 nlp:text-xs nlp:font-normal nlp:normal-case nlp:leading-snug nlp:tracking-normal nlp:text-card-foreground nlp:shadow-lg nlp:group-hover:block nlp:group-focus:block ${
+                    align === 'end'
+                        ? 'nlp:left-0 nlp:sm:left-auto nlp:sm:right-0'
+                        : 'nlp:left-0'
+                }`}
             >
                 {children}
             </span>

@@ -83,13 +83,18 @@ final class HostAgentClient implements AgentInventoryClient
         }
 
         $this->assertServiceId($serviceId);
-        $payload = $action === 'load'
-            ? array_filter([
-                'model' => $this->identifier($identifier),
-                'context_length' => $contextLength,
-                'flash_attention' => $flashAttention ? true : null,
-            ], static fn (mixed $value): bool => $value !== null)
-            : ['instance_id' => $this->identifier($identifier)];
+
+        if ($action === 'load') {
+            $payload = ['model' => $this->identifier($identifier)];
+            if ($contextLength !== null) {
+                $payload['context_length'] = $contextLength;
+            }
+            if ($flashAttention) {
+                $payload['flash_attention'] = true;
+            }
+        } else {
+            $payload = ['instance_id' => $this->identifier($identifier)];
+        }
         $requestId = HostAgentSigner::requestId();
 
         $response = $this->request(

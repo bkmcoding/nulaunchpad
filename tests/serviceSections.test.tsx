@@ -767,7 +767,7 @@ describe('service page sections', () => {
         await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
 
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, 32768, true);
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, 65536, true);
         });
     });
 

@@ -27,7 +27,9 @@ type LoadRequest = {
     flashAttention: boolean;
 };
 type LoadDraft = { contextLength: string; flashAttention: boolean };
-type FitConflict = { model: string; message: string };
+type FitConflict = { request: LoadRequest; message: string };
+
+const EMPTY_DRAFT: LoadDraft = { contextLength: '', flashAttention: false };
 
 function isTerminalOperation(state: LmStudioOperationState): boolean {
     return state === 'succeeded' || state === 'failed' || state === 'noop' || state === 'unknown';
@@ -69,34 +71,24 @@ export function LmStudioModelsSection({
     const loadMemory = metricsQuery.data?.model_load;
     const reserveBytes = loadMemory?.memory_reserve_bytes ?? 0;
     const usableBytes = loadMemory ? loadMemory.usable_memory_bytes : availableBytes;
-    const draftFor = (model: LmStudioModel): LoadDraft =>
-        loadDrafts[model.id] ?? { contextLength: '', flashAttention: false };
+    const draftFor = (model: LmStudioModel): LoadDraft => loadDrafts[model.id] ?? EMPTY_DRAFT;
     const updateDraft = (model: LmStudioModel, patch: Partial<LoadDraft>) => {
         setLoadDrafts((current) => ({
             ...current,
-            [model.id]: {
-                ...(current[model.id] ?? { contextLength: '', flashAttention: false }),
-                ...patch,
-            },
+            [model.id]: { ...(current[model.id] ?? EMPTY_DRAFT), ...patch },
         }));
     };
-    const contextFor = (model: LmStudioModel): number | null => {
-        const value = Number.parseInt(draftFor(model).contextLength, 10);
-        if (!Number.isFinite(value) || value <= 0) {
-            return null;
-        }
-        const max = typeof model.max_context_length === 'number' && model.max_context_length > 0
-            ? model.max_context_length
-            : null;
+    const loadPayload = (model: LmStudioModel, override: boolean): LoadRequest => {
+        // The Panel caps this at the model maximum; the input's max is a hint.
+        const contextLength = Number.parseInt(draftFor(model).contextLength, 10);
 
-        return max === null ? value : Math.min(value, max);
+        return {
+            model: model.id,
+            override,
+            contextLength: Number.isInteger(contextLength) && contextLength > 0 ? contextLength : null,
+            flashAttention: draftFor(model).flashAttention,
+        };
     };
-    const loadPayload = (model: LmStudioModel, override: boolean): LoadRequest => ({
-        model: model.id,
-        override,
-        contextLength: contextFor(model),
-        flashAttention: draftFor(model).flashAttention,
-    });
     const refreshInventory = () => queryClient.invalidateQueries({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
     });
@@ -150,7 +142,7 @@ export function LmStudioModelsSection({
             const message = apiErrorMessage(error, httpErrorToHuman(error));
 
             if (errorCode(error) === 'insufficient_memory') {
-                setFitConflict({ model: request.model, message });
+                setFitConflict({ request, message });
             } else {
                 setConflict(message);
             }
@@ -308,18 +300,9 @@ export function LmStudioModelsSection({
                             type="button"
                             disabled={busy}
                             onClick={() => {
-                                const target = inventoryModels.find((entry) => entry.id === fitConflict.model);
+                                const request = { ...fitConflict.request, override: true };
                                 setFitConflict(null);
-                                load.mutate(
-                                    target
-                                        ? loadPayload(target, true)
-                                        : {
-                                            model: fitConflict.model,
-                                            override: true,
-                                            contextLength: null,
-                                            flashAttention: false,
-                                        }
-                                );
+                                load.mutate(request);
                             }}
                         >
                             Load anyway

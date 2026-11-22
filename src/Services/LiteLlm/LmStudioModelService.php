@@ -288,6 +288,35 @@ final class LmStudioModelService
     }
 
     /**
+     * Cap a requested context length at the model's reported maximum. The
+     * controller has already bounded the value; the inventory is read only
+     * when a context length was supplied, so an ordinary load does not pay
+     * for an extra round trip.
+     */
+    private function clampContextLength(
+        ExtensionSettingsRegistry $settings,
+        string $model,
+        ?int $contextLength,
+    ): ?int {
+        if ($contextLength === null) {
+            return null;
+        }
+
+        $inventory = $this->inventory($settings);
+
+        foreach ($inventory['models'] as $entry) {
+            if (is_array($entry)
+                && ($entry['id'] ?? null) === $model
+                && is_numeric($entry['max_context_length'] ?? null)
+                && (int) $entry['max_context_length'] > 0) {
+                return min($contextLength, (int) $entry['max_context_length']);
+            }
+        }
+
+        return $contextLength;
+    }
+
+    /**
      * @return array{
      *     operation: array<string, mixed>|null,
      *     result: array{
@@ -299,35 +328,6 @@ final class LmStudioModelService
      *     }|null
      * }
      */
-    /**
-     * Cap a requested context length at the model's reported maximum. The
-     * inventory is read only when a context length was supplied, so an
-     * ordinary load does not pay for an extra round trip.
-     */
-    private function clampContextLength(
-        ExtensionSettingsRegistry $settings,
-        string $model,
-        ?int $contextLength,
-    ): ?int {
-        if ($contextLength === null) {
-            return null;
-        }
-
-        $requested = max(1, min(self::MAX_CONTEXT_LENGTH, $contextLength));
-        $inventory = $this->inventory($settings);
-
-        foreach ($inventory['models'] as $entry) {
-            if (is_array($entry)
-                && ($entry['id'] ?? null) === $model
-                && is_numeric($entry['max_context_length'] ?? null)
-                && (int) $entry['max_context_length'] > 0) {
-                return min($requested, (int) $entry['max_context_length']);
-            }
-        }
-
-        return $requested;
-    }
-
     private function control(
         ExtensionSettingsRegistry $settings,
         string $action,

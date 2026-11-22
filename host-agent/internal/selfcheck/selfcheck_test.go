@@ -13,6 +13,7 @@ import (
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/auth"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 func TestVerifyHostSignsRequestAndReadsHost(t *testing.T) {
@@ -44,7 +45,7 @@ func TestVerifyHostSignsRequestAndReadsHost(t *testing.T) {
 
 		w.Header().Set(auth.HeaderRequestID, requestID)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = io.WriteString(w, `{"api_version":"1.3","agent_version":"0.5.1","signing_revision":2}`)
+		_, _ = io.WriteString(w, `{"api_version":"1.3","agent_version":"`+version.AgentVersion+`","signing_revision":2}`)
 	}))
 	defer server.Close()
 
@@ -52,8 +53,28 @@ func TestVerifyHostSignsRequestAndReadsHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyHost: %v", err)
 	}
-	if host.APIVersion != "1.3" || host.AgentVersion != "0.5.1" || host.SigningRevision != 2 {
+	if host.APIVersion != "1.3" || host.AgentVersion != version.AgentVersion || host.SigningRevision != 2 {
 		t.Fatalf("unexpected host: %#v", host)
+	}
+}
+
+func TestVerifyHostRejectsADifferentAgentVersion(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(auth.HeaderRequestID, r.Header.Get(auth.HeaderRequestID))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"api_version":"1.3","agent_version":"0.0.1","signing_revision":2}`)
+	}))
+	defer server.Close()
+
+	_, err := VerifyHost(
+		context.Background(),
+		config.Config{},
+		[]config.LoadedKey{{ID: "test-key", Secret: []byte("0123456789abcdef0123456789abcdef")}},
+		server.URL,
+		serverCertFile(t, server),
+	)
+	if err == nil {
+		t.Fatal("VerifyHost accepted an agent version that is not the installed one")
 	}
 }
 

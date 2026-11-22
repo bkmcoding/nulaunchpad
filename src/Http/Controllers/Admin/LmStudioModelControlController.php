@@ -80,12 +80,15 @@ class LmStudioModelControlController
         }
 
         $field = $action === 'load' ? 'model' : 'instance_id';
-        $validated = $request->validate([
+        $rules = [
             $field => ['required', 'string', 'max:200', 'regex:/^[^\x00-\x1F\x7F]+$/'],
-            'override' => ['sometimes', 'boolean'],
-        ]);
+        ];
+        if ($action === 'load') {
+            $rules['override'] = ['sometimes', 'boolean'];
+        }
+        $validated = $request->validate($rules);
         $identifier = (string) $validated[$field];
-        $override = $action === 'load' && (bool) ($validated['override'] ?? false);
+        $override = (bool) ($validated['override'] ?? false);
 
         if ($action === 'load') {
             $conflict = $this->models->memoryConflict($settings, $identifier, $override);

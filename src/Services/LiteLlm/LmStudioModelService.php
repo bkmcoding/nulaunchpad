@@ -17,6 +17,12 @@ final class LmStudioModelService
 
     public const MAX_MEMORY_RESERVE_MB = 1048576;
 
+    public const DEFAULT_LOAD_TIMEOUT_MS = 180000;
+
+    public const MIN_LOAD_TIMEOUT_MS = 10000;
+
+    public const MAX_LOAD_TIMEOUT_MS = 600000;
+
     public function __construct(
         private readonly LmStudioTransport $transport = new CurlLiteLlmTransport(),
         private readonly ?AgentInventoryClient $agent = null,
@@ -215,7 +221,6 @@ final class LmStudioModelService
             }
 
             $inventory = $client->models($agentServiceId);
-            $metrics = $client->hostMetrics();
         } catch (AgentException) {
             return null;
         }
@@ -229,12 +234,23 @@ final class LmStudioModelService
             }
         }
 
+        if ($size === null || $size <= 0) {
+            return null;
+        }
+
+        // Read host metrics only once a size makes a fit estimate possible.
+        try {
+            $metrics = $client->hostMetrics();
+        } catch (AgentException) {
+            return null;
+        }
+
         $available = $metrics['metrics']['memory']['available_bytes'] ?? null;
         $availableBytes = is_numeric($available) ? (int) $available : null;
         $reserve = self::memoryReserveBytes($settings);
         $usable = self::usableMemoryBytes($availableBytes, $reserve);
 
-        if ($size === null || $size <= 0 || $usable === null) {
+        if ($usable === null) {
             return null;
         }
 
@@ -294,8 +310,13 @@ final class LmStudioModelService
             );
         }
 
+        // The timeout comes straight from settings, so clamp it to the range
+        // the setting definition allows; curl treats 0 as "no timeout".
+        $loadTimeout = (int) $config->get('agent_model_load_timeout_ms', self::DEFAULT_LOAD_TIMEOUT_MS);
+        $loadTimeout = min(self::MAX_LOAD_TIMEOUT_MS, max(self::MIN_LOAD_TIMEOUT_MS, $loadTimeout));
+
         $response = $action === 'load'
-            ? $this->transport->loadModel($base, $identifier, (int) $config->get('agent_model_load_timeout_ms', 180000))
+            ? $this->transport->loadModel($base, $identifier, $loadTimeout)
             : $this->transport->unloadModel($base, $identifier);
 
         if ($response->error !== null || $response->status === 0) {

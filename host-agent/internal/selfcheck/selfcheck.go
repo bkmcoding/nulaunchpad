@@ -22,6 +22,7 @@ import (
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/auth"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 const (
@@ -171,6 +172,12 @@ func VerifyHost(ctx context.Context, cfg config.Config, keys []config.LoadedKey,
 	}
 	if host.AgentVersion == "" {
 		return Host{}, fmt.Errorf("signed /v1/host did not report an agent version")
+	}
+	if host.AgentVersion != version.AgentVersion {
+		return Host{}, fmt.Errorf(
+			"signed /v1/host reported agent version %q, want %q: the listener is not the installed agent",
+			host.AgentVersion, version.AgentVersion,
+		)
 	}
 
 	return host, nil

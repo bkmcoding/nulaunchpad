@@ -36,9 +36,14 @@ namespace Illuminate\Http {
             return $this->user;
         }
 
+        /** @var array<string, mixed> */
+        public array $rules = [];
+
         /** @param array<string, mixed> $rules */
         public function validate(array $rules): array
         {
+            $this->rules = $rules;
+
             return $this->validated;
         }
     }
@@ -1412,6 +1417,57 @@ PHP;
         assertSame('local-llm', $agent->controlCalls[0]['identifier']);
     });
 
+    test('LM Studio does not read host metrics when the model size is unknown', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+            ]],
+        ];
+
+        $conflict = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->memoryConflict(
+            settings(),
+            'local-llm',
+        );
+
+        assertSame(null, $conflict);
+        assertSame(1, count($agent->modelCalls));
+        assertSame(0, $agent->metricsCalls);
+    });
+
+    test('LM Studio only accepts a memory override on load', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+
+        $loadRequest = new \Illuminate\Http\Request(
+            new class { public bool $root_admin = true; },
+            ['model' => 'local-llm'],
+        );
+        $controller->load($loadRequest, service('sk-test'), settings());
+        assertTrue(array_key_exists('override', $loadRequest->rules), 'load must validate an override');
+
+        $unloadRequest = new \Illuminate\Http\Request(
+            new class { public bool $root_admin = true; },
+            ['instance_id' => 'local-llm'],
+        );
+        $controller->unload($unloadRequest, service('sk-test'), settings());
+        assertTrue(! array_key_exists('override', $unloadRequest->rules), 'unload must not accept an override');
+    });
+
     test('LM Studio refuses an oversized model when availability reads zero', function (): void {
         ExtensionSettingsRegistry::$settings = [
             'agent_lmstudio_service_id' => 'lmstudio',
@@ -1508,6 +1564,25 @@ PHP;
         $service->load(settings(), 'local-llm');
 
         assertSame([180000, 240000], $http->loadTimeouts);
+    });
+
+    test('LM Studio clamps a direct load timeout to the supported range', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+            'agent_model_load_timeout_ms' => 1,
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm"}', 5);
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm"}', 5);
+
+        $service = new LmStudioModelService($http);
+        $service->load(settings(), 'local-llm');
+
+        ExtensionSettingsRegistry::$settings['agent_model_load_timeout_ms'] = 900000;
+        $service->load(settings(), 'local-llm');
+
+        assertSame([10000, 600000], $http->loadTimeouts);
     });
 
     test('LM Studio direct load and unload report distinct timeouts', function (): void {

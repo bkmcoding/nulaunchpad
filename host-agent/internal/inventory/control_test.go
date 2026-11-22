@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 func TestLoadWaitsForASlowModelResponse(t *testing.T) {
@@ -97,6 +98,24 @@ func controlTarget(t *testing.T, handler http.HandlerFunc) config.ModelsConfig {
 		URL:           backend.URL + "/api/v0/models",
 		TimeoutMS:     1000,
 		LoadTimeoutMS: 5000,
+	}
+}
+
+func TestLoadSetsTheAgentUserAgent(t *testing.T) {
+	var header string
+	target := controlTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		header = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"instance_id":"local-llm","status":"loaded"}`))
+	})
+
+	_, message := NewSource().Load(context.Background(), target, "local-llm")
+
+	if message != "" {
+		t.Fatalf("unexpected message: %s", message)
+	}
+	if header != version.UserAgent {
+		t.Fatalf("user agent = %q, want %q", header, version.UserAgent)
 	}
 }
 

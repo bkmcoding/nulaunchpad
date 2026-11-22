@@ -16,6 +16,7 @@ import (
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/health"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 const (
@@ -127,7 +128,7 @@ func (s Source) post(
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", "nulaunchpad-agent/0.6.0")
+	request.Header.Set("User-Agent", version.UserAgent)
 
 	client := s.Client
 	if client == nil {

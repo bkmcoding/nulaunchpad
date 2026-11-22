@@ -10,12 +10,32 @@ import (
 	"testing"
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 func fetch(t *testing.T, url string) ([]Model, string) {
 	t.Helper()
 
 	return NewSource().Fetch(context.Background(), config.ModelsConfig{URL: url, TimeoutMS: 1000})
+}
+
+func TestFetchSetsTheAgentUserAgent(t *testing.T) {
+	var header string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer server.Close()
+
+	models, message := fetch(t, server.URL+"/api/v0/models")
+
+	if message != "" || models == nil {
+		t.Fatalf("models = %v, message = %q", models, message)
+	}
+	if header != version.UserAgent {
+		t.Fatalf("user agent = %q, want %q", header, version.UserAgent)
+	}
 }
 
 func TestFetchRejectsInvalidTargetsWithoutARequest(t *testing.T) {

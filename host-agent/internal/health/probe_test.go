@@ -8,7 +8,26 @@ import (
 	"testing"
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
+
+func TestSetsTheAgentUserAgent(t *testing.T) {
+	var header string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	result := NewProbe().Check(context.Background(), config.HealthConfig{URL: server.URL, TimeoutMS: 1000})
+
+	if result.State != StateUp {
+		t.Fatalf("state = %q, want up", result.State)
+	}
+	if header != version.UserAgent {
+		t.Fatalf("user agent = %q, want %q", header, version.UserAgent)
+	}
+}
 
 func TestClassifiesExpectedAndUnexpectedStatuses(t *testing.T) {
 	tests := []struct {

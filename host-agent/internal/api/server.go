@@ -20,11 +20,12 @@ import (
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/metrics"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 const (
 	APIVersion            = "1.3"
-	AgentVersion          = "0.6.0"
+	AgentVersion          = version.AgentVersion
 	SigningRevision       = 2
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second

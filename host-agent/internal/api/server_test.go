@@ -704,6 +704,77 @@ func TestModelControlPassesLoadOptions(t *testing.T) {
 	}
 }
 
+type estimateRunner struct {
+	name   string
+	args   []string
+	output []byte
+	err    error
+}
+
+func (r *estimateRunner) Output(context.Context, string, ...string) ([]byte, error) {
+	return r.output, r.err
+}
+
+func (r *estimateRunner) CombinedOutput(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.name = name
+	r.args = args
+
+	return r.output, r.err
+}
+
+func TestModelEstimateReturnsLMStudioResult(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "lms")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner := &estimateRunner{output: []byte("Model: local-llm\n" +
+		"Context Length: 32,768\n" +
+		"Estimated GPU Memory:   1.00 GiB\n" +
+		"Estimated Total Memory: 2.00 GiB\n" +
+		"Confidence: LOW\n" +
+		"Estimate: This model may be loaded based on your resource guardrails settings.\n")}
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models"},
+		Models:  &config.ModelsConfig{URL: "http://127.0.0.1:1/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	server.Inventory.LMSPath = binary
+	server.Inventory.Commands = runner
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response := doSignedRequest(t, httpServer.URL, http.MethodPost, "/v1/services/lmstudio/models/estimate", "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a40", testNonce(t), `{"model":"local-llm","context_length":32768}`)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("estimate status = %d: %s", response.StatusCode, readRaw(t, response))
+	}
+	body := readJSON(t, response)
+	estimate, ok := body["estimate"].(map[string]any)
+	if !ok {
+		t.Fatalf("estimate response = %#v", body)
+	}
+	if estimate["total_memory_bytes"] != float64(2<<30) || estimate["gpu_memory_bytes"] != float64(1<<30) {
+		t.Fatalf("estimate memory = %#v", estimate)
+	}
+	if estimate["context_length"] != float64(32768) || estimate["confidence"] != "LOW" {
+		t.Fatalf("estimate = %#v", estimate)
+	}
+	if runner.name != binary || strings.Join(runner.args, " ") != "load --estimate-only --yes --context-length 32768 local-llm" {
+		t.Fatalf("estimate command = %q %#v", runner.name, runner.args)
+	}
+
+	invalid := doSignedRequest(t, httpServer.URL, http.MethodPost, "/v1/services/lmstudio/models/estimate", "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a41", testNonce(t), `{"model":"local-llm","context_length":0}`)
+	if invalid.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid estimate status = %d, want 422: %s", invalid.StatusCode, readRaw(t, invalid))
+	}
+}
+
 func TestModelControlRejectsInvalidLoadOptions(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

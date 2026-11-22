@@ -30,7 +30,12 @@ and start/stop for existing allowlisted per-user LaunchAgents.
   `/api/v1/models/load` and `/api/v1/models/unload` paths and advertise
   `models.control`. A load may also carry `context_length` (1 to 10000000),
   `flash_attention`, `eval_batch_size` (at least 1), `num_experts` (at least 1),
-  and `offload_kv_cache_to_gpu`, which are forwarded to LM Studio unchanged. LM Studio 0.4.0 or newer is required; a 404 becomes a clear
+  and `offload_kv_cache_to_gpu`, which are forwarded to LM Studio unchanged.
+- `POST /v1/services/{id}/models/estimate` runs the local
+  `lms load --estimate-only` command for one bounded model identifier and an
+  optional `context_length`, and returns LM Studio's GPU/total memory estimate,
+  echoed context length, confidence, and message. It never loads the model and
+  is requested only on demand. LM Studio 0.4.0 or newer is required; a 404 becomes a clear
   version message instead of a silent failure. The model id never enters a URL,
   so the action cannot become a general proxy. The agent queues the operation,
   answers `202` immediately, runs the LM Studio call in the background, and

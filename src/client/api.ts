@@ -20,6 +20,7 @@ import type {
     LiteLlmKeysResponse,
     LiteLlmModelMap,
     LmStudioControlResponse,
+    LmStudioEstimateResponse,
     LmStudioInventory,
     LmStudioOperation,
     ServerListResponse,
@@ -198,6 +199,22 @@ export async function loadAdminLmStudioModel(
             ...(evalBatchSize === null ? {} : { eval_batch_size: evalBatchSize }),
             ...(numExperts === null ? {} : { num_experts: numExperts }),
             ...(offloadKvCacheToGpu === null ? {} : { offload_kv_cache_to_gpu: offloadKvCacheToGpu }),
+        }
+    );
+
+    return data;
+}
+
+export async function estimateAdminLmStudioModel(
+    serviceId: number,
+    model: string,
+    contextLength: number | null = null
+): Promise<LmStudioEstimateResponse> {
+    const { data } = await http.post<LmStudioEstimateResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/estimate`,
+        {
+            model,
+            ...(contextLength === null ? {} : { context_length: contextLength }),
         }
     );
 

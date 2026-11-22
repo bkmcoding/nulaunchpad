@@ -203,8 +203,17 @@ can also pass `context_length`, capped at the model's reported maximum;
 `offload_kv_cache_to_gpu` choice. Each reaches LM Studio through the agent or
 directly, and leaving it unset leaves LM Studio's default in place. Keeping the
 KV cache on the CPU (`offload_kv_cache_to_gpu: false`) lowers GPU memory use at
-the cost of slower attention, but the fit estimate still compares only the model
-file size with usable memory.
+the cost of slower attention, but the quick fit estimate still compares only the
+model file size with usable memory.
+
+For a memory-aware check, use the row's **Estimate** action. It asks the host
+agent to run LM Studio's own `lms load --estimate-only` for the drafted context
+(or LM Studio's default context when the field is blank) and returns the
+estimated GPU and total memory, the context length LM Studio used, its
+confidence (often `LOW`), and its own message. The Panel compares the total with
+the same usable-memory figure and labels the result **LM Studio estimate**.
+Nothing runs until the action is clicked, so the normal model list stays fast;
+the estimate requires the host agent because the CLI runs on the model host.
 The host agent's own `models.load_timeout_ms` (180000 ms by default) bounds its
 background load and unload, and the Models tab shows that effective value. The
 Panel's `agent_model_load_timeout_ms` applies only to direct loads; a direct

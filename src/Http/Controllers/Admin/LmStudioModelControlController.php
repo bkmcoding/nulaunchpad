@@ -33,6 +33,43 @@ class LmStudioModelControlController
         return $this->respond($request, $service, $settings, 'unload');
     }
 
+    public function estimate(
+        Request $request,
+        LaunchpadService $service,
+        ExtensionSettingsRegistry $settings,
+    ): JsonResponse {
+        $user = $request->user();
+
+        if (! $user?->root_admin) {
+            return $this->error('forbidden', 'Only a root administrator can estimate LM Studio memory.', 403);
+        }
+
+        if ($service->kind !== 'agent' || $service->agent_service_id !== 'litellm') {
+            return $this->error('not_litellm', 'This service is not mapped to the LiteLLM host agent service.', 404);
+        }
+
+        $validated = $request->validate([
+            'model' => ['required', 'string', 'max:200', 'regex:/^[^\x00-\x1F\x7F]+$/'],
+            'context_length' => ['sometimes', 'integer', 'min:1', 'max:'.LmStudioModelService::MAX_CONTEXT_LENGTH],
+        ]);
+
+        try {
+            $result = $this->models->estimate(
+                $settings,
+                (string) $validated['model'],
+                array_key_exists('context_length', $validated) ? (int) $validated['context_length'] : null,
+            );
+        } catch (AgentException $exception) {
+            return $this->error(
+                $exception->errorCode,
+                $exception->getMessage(),
+                $exception->httpStatus ?? 502,
+            );
+        }
+
+        return new JsonResponse($result, 200, ['Cache-Control' => 'no-store, private']);
+    }
+
     public function operation(
         Request $request,
         LaunchpadService $service,

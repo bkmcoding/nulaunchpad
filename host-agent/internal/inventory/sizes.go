@@ -18,12 +18,34 @@ const (
 // the LM Studio CLI.
 type CommandRunner interface {
 	Output(ctx context.Context, name string, args ...string) ([]byte, error)
+	CombinedOutput(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
 type ExecRunner struct{}
 
 func (ExecRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return exec.CommandContext(ctx, name, args...).Output()
+}
+
+func (ExecRunner) CombinedOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+// lmsBinary resolves the LM Studio CLI path and confirms it is executable.
+func (s Source) lmsBinary() (string, bool) {
+	path := s.LMSPath
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+		path = filepath.Join(home, ".lmstudio", "bin", "lms")
+	}
+	if info, err := os.Stat(path); err != nil || info.IsDir() {
+		return "", false
+	}
+
+	return path, true
 }
 
 // ModelSizes reads the LM Studio CLI's local index, which is the only place
@@ -35,15 +57,8 @@ func (s Source) ModelSizes(ctx context.Context) map[string]int64 {
 		return nil
 	}
 
-	path := s.LMSPath
-	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil
-		}
-		path = filepath.Join(home, ".lmstudio", "bin", "lms")
-	}
-	if info, err := os.Stat(path); err != nil || info.IsDir() {
+	path, ok := s.lmsBinary()
+	if !ok {
 		return nil
 	}
 

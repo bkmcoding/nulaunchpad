@@ -246,6 +246,23 @@ $modelControlTransport = new class implements AgentTransport {
         $path = parse_url($url, PHP_URL_PATH) ?: '';
         $operationId = 'op_'.str_repeat('a', 32);
 
+        if ($method === 'POST' && str_ends_with($path, '/models/estimate')) {
+            return new AgentResponse(200, [
+                'content-type' => ['application/json'],
+                'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+            ], json_encode([
+                'estimate' => [
+                    'model' => 'local-llm',
+                    'context_length' => 32768,
+                    'gpu_memory_bytes' => 1073741824,
+                    'total_memory_bytes' => 2147483648,
+                    'confidence' => 'LOW',
+                    'message' => 'This model may be loaded based on your resource guardrails settings.',
+                ],
+                'message' => null,
+            ], JSON_THROW_ON_ERROR));
+        }
+
         if ($method === 'GET') {
             $operation = [
                 'id' => $operationId,
@@ -340,6 +357,17 @@ $assert(
     'model operation poll target was '.parse_url($pollRequest['url'], PHP_URL_PATH),
 );
 $assert($polled->state === 'succeeded', 'model operation poll lost the state');
+
+$estimate = $controlClient->estimateModel('lmstudio', 'local-llm', 32768);
+$estimateRequest = $modelControlTransport->requests[3];
+$assert(
+    parse_url($estimateRequest['url'], PHP_URL_PATH) === '/v1/services/lmstudio/models/estimate',
+    'model estimate target was '.parse_url($estimateRequest['url'], PHP_URL_PATH),
+);
+$assert($estimateRequest['body'] === '{"model":"local-llm","context_length":32768}', 'model estimate body was '.$estimateRequest['body']);
+$assert(! isset($estimateRequest['headers']['Idempotency-Key']), 'read-only model estimate included an idempotency header');
+$assert($estimate['estimate']['confidence'] === 'LOW', 'model estimate lost its confidence');
+$assert($estimate['estimate']['total_memory_bytes'] === 2147483648, 'model estimate lost its total memory');
 
 try {
     $controlClient->startModelControl('lmstudio', 'load', "bad\nmodel");

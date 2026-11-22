@@ -347,6 +347,23 @@ namespace {
             return AgentOperation::fromPayload($payload);
         }
 
+        /** @var list<array{service: string, model: string, context_length: int|null}> */
+        public array $estimateCalls = [];
+
+        /** @var array<string, mixed> */
+        public array $estimatePayload = ['estimate' => null, 'message' => 'No estimate configured.'];
+
+        public function estimateModel(string $serviceId, string $model, ?int $contextLength): array
+        {
+            $this->estimateCalls[] = [
+                'service' => $serviceId,
+                'model' => $model,
+                'context_length' => $contextLength,
+            ];
+
+            return $this->estimatePayload;
+        }
+
         /** @var list<string> */
         public array $operationCalls = [];
 
@@ -1727,6 +1744,100 @@ PHP;
             ]],
             $agent->controlOptions,
         );
+    });
+
+    test('LM Studio estimate asks the agent for the drafted context', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['inventory.http', 'models.control']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 32768,
+            ]],
+        ];
+        $agent->estimatePayload = [
+            'estimate' => [
+                'model' => 'local-llm',
+                'context_length' => 32768,
+                'gpu_memory_bytes' => 1073741824,
+                'total_memory_bytes' => 2147483648,
+                'confidence' => 'LOW',
+                'message' => 'This model may be loaded based on your resource guardrails settings.',
+            ],
+            'message' => null,
+        ];
+
+        $result = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->estimate(
+            settings(),
+            'local-llm',
+            65536,
+        );
+
+        assertSame(
+            [['service' => 'lmstudio', 'model' => 'local-llm', 'context_length' => 32768]],
+            $agent->estimateCalls,
+        );
+        assertSame('LOW', $result['estimate']['confidence']);
+        assertSame(null, $result['message']);
+    });
+
+    test('LM Studio estimate explains that it needs the host agent', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+        ];
+
+        $result = (new LmStudioModelService(new FakeLiteLlmTransport()))->estimate(
+            settings(),
+            'local-llm',
+            32768,
+        );
+
+        assertSame(null, $result['estimate']);
+        assertTrue(
+            is_string($result['message']) && str_contains($result['message'], 'host agent'),
+            'the missing-agent estimate message did not mention the host agent',
+        );
+    });
+
+    test('LM Studio model estimate controller forwards the drafted context', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 4096,
+            ]],
+        ];
+        $agent->estimatePayload = [
+            'estimate' => ['model' => 'local-llm', 'total_memory_bytes' => 2147483648, 'confidence' => 'LOW'],
+            'message' => null,
+        ];
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+        $request = new \Illuminate\Http\Request(
+            new class { public bool $root_admin = true; },
+            ['model' => 'local-llm', 'context_length' => 100000],
+        );
+
+        $response = $controller->estimate($request, service('sk-test'), settings());
+
+        assertSame(200, $response->getStatusCode());
+        assertSame(4096, $agent->estimateCalls[0]['context_length']);
+        assertSame(['sometimes', 'integer', 'min:1', 'max:10000000'], $request->rules['context_length']);
     });
 
     test('LM Studio direct load and unload report distinct timeouts', function (): void {

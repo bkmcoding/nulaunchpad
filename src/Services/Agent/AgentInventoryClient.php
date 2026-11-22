@@ -28,5 +28,10 @@ interface AgentInventoryClient
         LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): AgentOperation;
 
+    /**
+     * @return array<string, mixed>
+     */
+    public function estimateModel(string $serviceId, string $model, ?int $contextLength): array;
+
     public function modelOperation(string $operationId): AgentOperation;
 }

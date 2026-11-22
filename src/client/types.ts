@@ -265,6 +265,20 @@ export interface LmStudioControlResponse {
     result: LmStudioModelControl | null;
 }
 
+export interface LmStudioEstimate {
+    model: string;
+    context_length?: number | null;
+    gpu_memory_bytes?: number | null;
+    total_memory_bytes: number;
+    confidence?: string | null;
+    message?: string | null;
+}
+
+export interface LmStudioEstimateResponse {
+    estimate: LmStudioEstimate | null;
+    message: string | null;
+}
+
 export interface HostMetrics {
     cpu: {
         usage_percent: number | null;

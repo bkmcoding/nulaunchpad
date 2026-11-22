@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { http } from '@pterodactyl/sdk';
-import { getServers, loadAdminLmStudioModel } from '../src/client/api';
+import { estimateAdminLmStudioModel, getServers, loadAdminLmStudioModel } from '../src/client/api';
 import type { ServerListResponse } from '../src/client/types';
 import { makeServer } from './helpers';
 
@@ -109,6 +109,31 @@ describe('getServers', () => {
 
         expect(result).toHaveLength(1);
         expect(result[0]).toBe(server);
+    });
+});
+
+describe('estimateAdminLmStudioModel', () => {
+    it('sends the drafted context to the estimate endpoint', async () => {
+        post.mockResolvedValueOnce({ data: { estimate: null, message: 'No estimate.' } });
+
+        const result = await estimateAdminLmStudioModel(7, 'local-llm', 32768);
+
+        expect(post).toHaveBeenCalledWith(
+            '/api/admin/extensions/nulaunchpad/services/7/lmstudio-models/estimate',
+            { model: 'local-llm', context_length: 32768 }
+        );
+        expect(result.message).toBe('No estimate.');
+    });
+
+    it('omits the context when none is drafted', async () => {
+        post.mockResolvedValueOnce({ data: { estimate: null, message: null } });
+
+        await estimateAdminLmStudioModel(7, 'local-llm');
+
+        expect(post).toHaveBeenCalledWith(
+            '/api/admin/extensions/nulaunchpad/services/7/lmstudio-models/estimate',
+            { model: 'local-llm' }
+        );
     });
 });
 

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Input, Switch, httpErrorToHuman, toast } from '@pterodactyl/sdk';
 import {
+    estimateAdminLmStudioModel,
     getAgentMetrics,
     getAdminLiteLlmModelMap,
     getAdminLmStudioOperation,
@@ -12,6 +13,7 @@ import {
 } from '../../api';
 import { apiErrorMessage, formatBytes, lmStudioRoutingCoverage, pressureLabel } from '../../logic';
 import type {
+    LmStudioEstimate,
     LmStudioModel,
     LmStudioOperation,
     LmStudioOperationState,
@@ -45,6 +47,13 @@ function optionalInt(value: string): number | null {
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+    const next = { ...record };
+    delete next[key];
+
+    return next;
+}
+
 function isTerminalOperation(state: LmStudioOperationState): boolean {
     return state === 'succeeded' || state === 'failed' || state === 'noop' || state === 'unknown';
 }
@@ -61,6 +70,8 @@ export function LmStudioModelsSection({
     const [conflict, setConflict] = useState<string | null>(null);
     const [fitConflict, setFitConflict] = useState<FitConflict | null>(null);
     const [loadDrafts, setLoadDrafts] = useState<Record<string, LoadDraft>>({});
+    const [estimates, setEstimates] = useState<Record<string, LmStudioEstimate>>({});
+    const [estimateErrors, setEstimateErrors] = useState<Record<string, string>>({});
     const inventoryQuery = useQuery({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
         queryFn: () => getAdminLmStudioModels(serviceId),
@@ -91,6 +102,10 @@ export function LmStudioModelsSection({
             ...current,
             [model.id]: { ...(current[model.id] ?? EMPTY_DRAFT), ...patch },
         }));
+        if (patch.contextLength !== undefined) {
+            setEstimates((current) => withoutKey(current, model.id));
+            setEstimateErrors((current) => withoutKey(current, model.id));
+        }
     };
     const loadPayload = (model: LmStudioModel, override: boolean): LoadRequest => {
         const draft = draftFor(model);
@@ -170,6 +185,30 @@ export function LmStudioModelsSection({
             }
 
             toast.error(message);
+        },
+    });
+    const estimateMemory = useMutation({
+        mutationFn: ({ model, contextLength }: { model: string; contextLength: number | null }) =>
+            estimateAdminLmStudioModel(serviceId, model, contextLength),
+        onSuccess: (response, request) => {
+            const estimate = response.estimate;
+            setEstimateErrors((current) => withoutKey(current, request.model));
+
+            if (estimate) {
+                setEstimates((current) => ({ ...current, [request.model]: estimate }));
+            } else {
+                setEstimates((current) => withoutKey(current, request.model));
+                setEstimateErrors((current) => ({
+                    ...current,
+                    [request.model]: response.message ?? 'LM Studio did not return a memory estimate.',
+                }));
+            }
+        },
+        onError: (error, request) => {
+            setEstimateErrors((current) => ({
+                ...current,
+                [request.model]: apiErrorMessage(error, httpErrorToHuman(error)),
+            }));
         },
     });
     const unload = useMutation({
@@ -387,6 +426,10 @@ export function LmStudioModelsSection({
                                         : null;
                                     const context = contextLabel(model);
                                     const draft = draftFor(model);
+                                    const estimateData = estimates[model.id];
+                                    const estimateError = estimateErrors[model.id];
+                                    const isRowEstimating = estimateMemory.isPending
+                                        && estimateMemory.variables?.model === model.id;
                                     const fits = sizeBytes === null || usableBytes === null
                                         ? null
                                         : sizeBytes <= usableBytes;
@@ -425,6 +468,49 @@ export function LmStudioModelsSection({
                                                             {availableBytes !== null ? ` · ${formatBytes(availableBytes)} available` : ''}
                                                         </div>
                                                     </div>
+                                                ) : null}
+                                                {estimateData ? (
+                                                    <div className="nlp:mt-2" role="status">
+                                                        <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
+                                                            <Badge
+                                                                tone={usableBytes === null
+                                                                    ? 'neutral'
+                                                                    : estimateData.total_memory_bytes <= usableBytes
+                                                                        ? 'success'
+                                                                        : 'warning'}
+                                                                variant="soft"
+                                                            >
+                                                                LM Studio estimate
+                                                            </Badge>
+                                                            <span>{formatBytes(estimateData.total_memory_bytes)} total</span>
+                                                        </div>
+                                                        <div className="nlp:mt-1 nlp:text-xs">
+                                                            {estimateFitLabel(estimateData, usableBytes)}
+                                                            {estimateData.confidence
+                                                                ? ` · ${estimateData.confidence} confidence`
+                                                                : ' · confidence unavailable'}
+                                                        </div>
+                                                        {estimateData.context_length ? (
+                                                            <div className="nlp:mt-1 nlp:text-xs">
+                                                                at {formatTokens(estimateData.context_length)} context
+                                                            </div>
+                                                        ) : null}
+                                                        {estimateData.gpu_memory_bytes ? (
+                                                            <div className="nlp:mt-1 nlp:text-xs">
+                                                                GPU {formatBytes(estimateData.gpu_memory_bytes)}
+                                                            </div>
+                                                        ) : null}
+                                                        {estimateData.message ? (
+                                                            <div className="nlp:mt-1 nlp:text-xs">
+                                                                LM Studio: {estimateData.message}
+                                                            </div>
+                                                        ) : null}
+                                                    </div>
+                                                ) : null}
+                                                {estimateError ? (
+                                                    <p role="status" className="nlp:mt-2 nlp:text-xs nlp:text-muted-foreground">
+                                                        {estimateError}
+                                                    </p>
                                                 ) : null}
                                             </td>
                                             <td className="nlp:px-3 nlp:py-2 nlp:text-right nlp:align-top">
@@ -497,17 +583,35 @@ export function LmStudioModelsSection({
                                                                 </select>
                                                             </label>
                                                         </div>
-                                                        <Button
-                                                            size="xsmall"
-                                                            type="button"
-                                                            isSecondary={overrideFit}
-                                                            aria-label={overrideFit ? `Load ${model.id} anyway` : `Load ${model.id}`}
-                                                            aria-busy={isRowLoading || undefined}
-                                                            disabled={busy}
-                                                            onClick={() => load.mutate(loadPayload(model, overrideFit))}
-                                                        >
-                                                            {isRowLoading ? 'Loading…' : overrideFit ? 'Load anyway' : 'Load'}
-                                                        </Button>
+                                                        <div className="nlp:flex nlp:items-center nlp:gap-2">
+                                                            {agentLoadTimeoutMs !== null ? (
+                                                                <Button
+                                                                    isSecondary
+                                                                    size="xsmall"
+                                                                    type="button"
+                                                                    aria-label={`Estimate memory for ${model.id}`}
+                                                                    aria-busy={isRowEstimating || undefined}
+                                                                    disabled={busy || estimateMemory.isPending}
+                                                                    onClick={() => estimateMemory.mutate({
+                                                                        model: model.id,
+                                                                        contextLength: optionalInt(draft.contextLength),
+                                                                    })}
+                                                                >
+                                                                    {isRowEstimating ? 'Estimating…' : 'Estimate'}
+                                                                </Button>
+                                                            ) : null}
+                                                            <Button
+                                                                size="xsmall"
+                                                                type="button"
+                                                                isSecondary={overrideFit}
+                                                                aria-label={overrideFit ? `Load ${model.id} anyway` : `Load ${model.id}`}
+                                                                aria-busy={isRowLoading || undefined}
+                                                                disabled={busy}
+                                                                onClick={() => load.mutate(loadPayload(model, overrideFit))}
+                                                            >
+                                                                {isRowLoading ? 'Loading…' : overrideFit ? 'Load anyway' : 'Load'}
+                                                            </Button>
+                                                        </div>
                                                     </div>
                                                 )}
                                             </td>
@@ -541,6 +645,16 @@ function errorCode(error: unknown): string | null {
     const code = candidate.response?.data?.error?.code;
 
     return typeof code === 'string' ? code : null;
+}
+
+function estimateFitLabel(estimate: LmStudioEstimate, usableBytes: number | null): string {
+    if (usableBytes === null) {
+        return 'usable memory unavailable';
+    }
+
+    return estimate.total_memory_bytes <= usableBytes
+        ? `fits in ${formatBytes(usableBytes)} usable`
+        : `won't fit in ${formatBytes(usableBytes)} usable`;
 }
 
 function contextLabel(model: LmStudioModel): string | null {

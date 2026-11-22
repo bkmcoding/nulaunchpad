@@ -11,6 +11,7 @@ final class HostAgentClient implements AgentInventoryClient
     private const SERVICE_PATTERN = '/^[a-z0-9][a-z0-9-]{0,63}$/';
     private const OPERATION_PATTERN = '/^op_[A-Za-z0-9_-]{20,64}$/';
     private const MODEL_CONTROL_TIMEOUT_MS = 15_000;
+    private const ESTIMATE_TIMEOUT_MS = 25_000;
 
     public function __construct(
         private readonly HostAgentConfig $config,
@@ -65,6 +66,37 @@ final class HostAgentClient implements AgentInventoryClient
     public function hostMetrics(): array
     {
         return $this->get('/v1/host/metrics');
+    }
+
+    /**
+     * Ask the agent for LM Studio's own memory estimate for one model and
+     * context. The agent runs the local CLI, so this never loads the model.
+     *
+     * @return array<string, mixed>
+     */
+    public function estimateModel(string $serviceId, string $model, ?int $contextLength): array
+    {
+        $this->assertServiceId($serviceId);
+        $payload = ['model' => $this->identifier($model)];
+        if ($contextLength !== null) {
+            $payload['context_length'] = $contextLength;
+        }
+
+        $response = $this->request(
+            'POST',
+            '/v1/services/' . $serviceId . '/models/estimate',
+            '',
+            null,
+            false,
+            json_encode($payload, JSON_THROW_ON_ERROR),
+            self::ESTIMATE_TIMEOUT_MS,
+        );
+
+        if (! array_key_exists('estimate', $response) && ! array_key_exists('message', $response)) {
+            throw new AgentException('invalid_response', 'The host agent returned an invalid memory estimate.', 502);
+        }
+
+        return $response;
     }
 
     /**

@@ -90,6 +90,55 @@ final class LmStudioModelService
     }
 
     /**
+     * Ask the host agent for LM Studio's own resource estimate for one model
+     * and context. The CLI runs only for this request; the inventory read
+     * never invokes it.
+     *
+     * @return array{estimate: array<string, mixed>|null, message: string|null}
+     */
+    public function estimate(ExtensionSettingsRegistry $settings, string $model, ?int $contextLength = null): array
+    {
+        $model = $this->text($model, 200);
+        if ($model === null) {
+            return ['estimate' => null, 'message' => 'The model identifier is not valid.'];
+        }
+
+        $config = $settings->get('nulaunchpad');
+        $agentServiceId = $config->get('agent_lmstudio_service_id', '');
+        if (! is_string($agentServiceId) || $agentServiceId === '') {
+            return [
+                'estimate' => null,
+                'message' => 'The memory estimate needs the host agent, which runs the LM Studio CLI on the model host.',
+            ];
+        }
+
+        $contextLength = $this->clampContext(
+            $settings,
+            $model,
+            new LmStudioLoadOptions(contextLength: $contextLength),
+        )->contextLength;
+
+        try {
+            $client = $this->agentClient($settings);
+            $response = $client->estimateModel($agentServiceId, $model, $contextLength);
+        } catch (AgentException $exception) {
+            if ($exception->httpStatus === 404) {
+                return [
+                    'estimate' => null,
+                    'message' => 'The host agent does not support memory estimates yet. Update the agent, then retry.',
+                ];
+            }
+
+            throw $exception;
+        }
+
+        return [
+            'estimate' => is_array($response['estimate'] ?? null) ? $response['estimate'] : null,
+            'message' => is_string($response['message'] ?? null) ? $response['message'] : null,
+        ];
+    }
+
+    /**
      * Queue one downloaded model for loading into memory. Through the agent
      * this returns an operation immediately; a direct LM Studio load still
      * runs synchronously and returns its result.

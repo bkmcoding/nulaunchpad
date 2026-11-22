@@ -34,7 +34,7 @@ const (
 )
 
 var (
-	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop|models|models/load|models/unload)$`)
+	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop|models|models/load|models/unload|models/estimate)$`)
 	operationPath = regexp.MustCompile(`^/v1/operations/(op_[A-Za-z0-9_-]{20,64})$`)
 )
 
@@ -115,7 +115,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowBody := route.action == "models/load" || route.action == "models/unload"
+	allowBody := route.action == "models/load" || route.action == "models/unload" || route.action == "models/estimate"
 	body, status, code, message := readBody(r, allowBody)
 	if status != 0 {
 		s.writeError(w, requestID, status, code, message)
@@ -138,6 +138,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{"services": s.services()})
 	case path == "/v1/host/metrics" && r.Method == http.MethodGet:
 		s.hostMetrics(w, r, verified)
+	case route.serviceID != "" && route.action == "models/estimate":
+		s.modelEstimate(w, r, verified, route.serviceID, body)
 	case route.serviceID != "" && route.action == "models/load":
 		s.modelControl(w, r, verified, route.serviceID, "load", body)
 	case route.serviceID != "" && route.action == "models/unload":
@@ -309,6 +311,65 @@ func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID 
 		"service_id":  service.ID,
 		"result":      result,
 		"model_count": len(models),
+	})
+}
+
+// modelEstimate asks LM Studio's CLI for its own resource estimate without
+// loading the model. It stays synchronous because the CLI is fast relative to
+// a load, and the Panel requests it only when an administrator asks for it.
+func (s *Server) modelEstimate(w http.ResponseWriter, r *http.Request, verified auth.Context, serviceID string, body []byte) {
+	service, ok := s.service(serviceID)
+	if !ok {
+		s.writeError(w, verified.RequestID, http.StatusNotFound, "service_not_found", "The requested service is not configured.")
+		return
+	}
+
+	if service.Models == nil || service.Kind != "http" || !service.HasAction("models") {
+		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model memory estimates.")
+		return
+	}
+
+	var payload struct {
+		Model         string `json:"model"`
+		ContextLength *int64 `json:"context_length"`
+	}
+	if len(body) == 0 || json.Unmarshal(body, &payload) != nil {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "The request body must be a JSON object naming a model.")
+		return
+	}
+
+	identifier := inventory.Identifier(payload.Model)
+	if identifier == "" {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_model", "The model identifier is not valid.")
+		return
+	}
+	if payload.ContextLength != nil &&
+		(*payload.ContextLength < 1 || *payload.ContextLength > maxContextLength) {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "context_length must be between 1 and 10000000.")
+		return
+	}
+
+	estimate, message := s.Inventory.Estimate(r.Context(), identifier, payload.ContextLength)
+	var estimateValue *inventory.Estimate
+	var messageValue *string
+	if message == "" {
+		estimateValue = &estimate
+	} else {
+		messageValue = &message
+	}
+
+	s.Audit.Write("models.estimate", map[string]any{
+		"request_id":     verified.RequestID,
+		"key_id":         verified.KeyID,
+		"service_id":     service.ID,
+		"model":          identifier,
+		"context_length": payload.ContextLength,
+		"available":      estimateValue != nil,
+	})
+
+	s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{
+		"estimate": estimateValue,
+		"message":  messageValue,
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -17,14 +18,41 @@ import (
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/replay"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/selfcheck"
 )
 
 func main() {
 	configPath := flag.String("config", "", "absolute path to the agent TOML configuration")
+	validateConfig := flag.Bool("validate-config", false, "validate the configuration, key files, TLS pair, and launchd targets, then exit")
+	verifyHost := flag.Bool("verify-host", false, "make a signed GET /v1/host to the configured listener, then exit")
+	verifyURL := flag.String("verify-url", "", "base URL for -verify-host (default: https://<listen>)")
+	verifyCA := flag.String("verify-ca", "", "additional CA bundle for -verify-host")
 	flag.Parse()
 
 	if *configPath == "" {
 		log.Fatal("nulaunchpad-agent: -config is required")
+	}
+
+	if *validateConfig || *verifyHost {
+		if *validateConfig && *verifyHost {
+			log.Fatal("nulaunchpad-agent: -validate-config and -verify-host cannot be combined")
+		}
+
+		cfg, keys, err := selfcheck.Load(*configPath)
+		if err != nil {
+			log.Fatalf("nulaunchpad-agent: %v", err)
+		}
+		if *validateConfig {
+			fmt.Println("configuration OK")
+			return
+		}
+
+		host, err := selfcheck.VerifyHost(context.Background(), cfg, keys, *verifyURL, *verifyCA)
+		if err != nil {
+			log.Fatalf("nulaunchpad-agent: signed /v1/host verification failed: %v", err)
+		}
+		fmt.Printf("signed /v1/host OK (agent %s)\n", host.AgentVersion)
+		return
 	}
 
 	cfg, err := config.Load(*configPath)

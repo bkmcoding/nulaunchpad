@@ -27,9 +27,16 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
         return $this->send('POST', $baseUrl, '/api/v1/models/load', null, ['model' => $model], $timeoutMs);
     }
 
-    public function unloadModel(string $baseUrl, string $instanceId): LiteLlmResponse
-    {
-        return $this->send('POST', $baseUrl, '/api/v1/models/unload', null, ['instance_id' => $instanceId], self::UNLOAD_TIMEOUT_MS);
+    /**
+     * The optional timeout lets a caller bound an unload; the default keeps the
+     * existing 15-second behavior.
+     */
+    public function unloadModel(
+        string $baseUrl,
+        string $instanceId,
+        int $timeoutMs = self::UNLOAD_TIMEOUT_MS,
+    ): LiteLlmResponse {
+        return $this->send('POST', $baseUrl, '/api/v1/models/unload', null, ['instance_id' => $instanceId], $timeoutMs);
     }
 
     public function request(
@@ -149,9 +156,13 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
 
         $executed = curl_exec($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
+        $errno = curl_errno($handle);
+        $connected = (float) curl_getinfo($handle, CURLINFO_CONNECT_TIME) > 0;
         $error = $tooLarge
             ? 'response_too_large'
-            : (curl_errno($handle) !== 0 || $executed === false ? 'transport_error' : null);
+            : ($errno !== 0 || $executed === false
+                ? ($errno === CURLE_OPERATION_TIMEDOUT && $connected ? 'timeout' : 'transport_error')
+                : null);
         curl_close($handle);
 
         return new LiteLlmResponse(

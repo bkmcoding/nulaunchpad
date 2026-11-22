@@ -19,6 +19,8 @@ import type {
 import { ServiceSection } from './ServicePrimitives';
 
 type TrackedOperation = { id: string; action: 'load' | 'unload'; model: string };
+type LoadRequest = { model: string; override: boolean };
+type FitConflict = { model: string; message: string };
 
 function isTerminalOperation(state: LmStudioOperationState): boolean {
     return state === 'succeeded' || state === 'failed' || state === 'noop' || state === 'unknown';
@@ -34,6 +36,7 @@ export function LmStudioModelsSection({
     const queryClient = useQueryClient();
     const [tracked, setTracked] = useState<TrackedOperation | null>(null);
     const [conflict, setConflict] = useState<string | null>(null);
+    const [fitConflict, setFitConflict] = useState<FitConflict | null>(null);
     const inventoryQuery = useQuery({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
         queryFn: () => getAdminLmStudioModels(serviceId),
@@ -55,6 +58,9 @@ export function LmStudioModelsSection({
     });
     const memory = metricsQuery.data?.metrics.memory;
     const availableBytes = memory?.available_bytes ?? null;
+    const loadMemory = metricsQuery.data?.model_load;
+    const reserveBytes = loadMemory?.memory_reserve_bytes ?? 0;
+    const usableBytes = loadMemory ? loadMemory.usable_memory_bytes : availableBytes;
     const refreshInventory = () => queryClient.invalidateQueries({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
     });
@@ -64,15 +70,29 @@ export function LmStudioModelsSection({
         if (operation.state === 'succeeded' || operation.state === 'noop') {
             toast.success(`${model} is ${action === 'load' ? 'loaded' : 'unloaded'}.`);
         } else {
-            toast.error(operation.message || `${action === 'load' ? 'Load' : 'Unload'} failed.`);
+            const timeoutMessage = action === 'load'
+                ? 'LM Studio did not answer before the load timeout. The model may still be loading.'
+                : 'LM Studio did not answer before the unload timeout. The model may still be loaded.';
+            toast.error(
+                operation.message
+                || (operation.error_code === 'upstream_timeout'
+                    ? timeoutMessage
+                    : `${action === 'load' ? 'Load' : 'Unload'} failed.`)
+            );
         }
 
         void refreshInventory();
     };
     const load = useMutation({
-        mutationFn: (model: string) => loadAdminLmStudioModel(serviceId, model),
-        onMutate: () => setConflict(null),
-        onSuccess: (response, model) => {
+        mutationFn: ({ model, override }: LoadRequest) =>
+            loadAdminLmStudioModel(serviceId, model, override),
+        onMutate: () => {
+            setConflict(null);
+            setFitConflict(null);
+        },
+        onSuccess: (response, request) => {
+            const model = request.model;
+
             if (response.operation) {
                 if (isTerminalOperation(response.operation.state)) {
                     finish(response.operation, 'load', model);
@@ -90,15 +110,24 @@ export function LmStudioModelsSection({
             }
             void refreshInventory();
         },
-        onError: (error) => {
-            const message = httpErrorToHuman(error);
-            setConflict(message);
+        onError: (error, request) => {
+            const message = apiErrorMessage(error, httpErrorToHuman(error));
+
+            if (errorCode(error) === 'insufficient_memory') {
+                setFitConflict({ model: request.model, message });
+            } else {
+                setConflict(message);
+            }
+
             toast.error(message);
         },
     });
     const unload = useMutation({
         mutationFn: (instanceId: string) => unloadAdminLmStudioModel(serviceId, instanceId),
-        onMutate: () => setConflict(null),
+        onMutate: () => {
+            setConflict(null);
+            setFitConflict(null);
+        },
         onSuccess: (response, instanceId) => {
             if (response.operation) {
                 if (isTerminalOperation(response.operation.state)) {
@@ -118,7 +147,7 @@ export function LmStudioModelsSection({
             void refreshInventory();
         },
         onError: (error) => {
-            const message = httpErrorToHuman(error);
+            const message = apiErrorMessage(error, httpErrorToHuman(error));
             setConflict(message);
             toast.error(message);
         },
@@ -154,13 +183,14 @@ export function LmStudioModelsSection({
 
     const busy = load.isPending || unload.isPending || tracked !== null;
     const pendingMessage = load.isPending && load.variables
-        ? `Loading ${load.variables}…`
+        ? `Loading ${load.variables.model}…`
         : unload.isPending && unload.variables
             ? `Unloading ${unload.variables}…`
             : tracked
                 ? `${tracked.action === 'load' ? 'Loading' : 'Unloading'} ${tracked.model}…`
                 : null;
     const inventoryModels = inventoryQuery.data?.models ?? [];
+    const agentLoadTimeoutMs = inventoryQuery.data?.load_timeout_ms ?? null;
     const modelMapEntries = modelMapQuery.data?.models ?? [];
     const inventoryNote = inventoryQuery.isPending
         ? 'Reading LM Studio models…'
@@ -192,6 +222,12 @@ export function LmStudioModelsSection({
                     Downloaded models and whether LM Studio has them in memory. Loading a model
                     needs LM Studio 0.4.0 or newer.
                 </p>
+                {agentLoadTimeoutMs !== null ? (
+                    <p className="nlp:mt-2 nlp:text-xs nlp:text-muted-foreground">
+                        Effective agent load timeout: {formatTimeout(agentLoadTimeoutMs)} (set by the
+                        host agent&apos;s <code>models.load_timeout_ms</code>).
+                    </p>
+                ) : null}
                 <div className="nlp:mt-3 nlp:flex nlp:flex-wrap nlp:items-baseline nlp:gap-x-3 nlp:gap-y-1 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3">
                     <span className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
                         Available memory
@@ -203,7 +239,9 @@ export function LmStudioModelsSection({
                                 of {formatBytes(memory.total_bytes)} · pressure {pressureLabel(memory.pressure)}
                             </span>
                             <span className="nlp:ml-auto nlp:text-xs nlp:text-muted-foreground">
-                                Loads are checked against this reading.
+                                {usableBytes === null
+                                    ? 'Usable memory is unavailable, so fit checks are disabled.'
+                                    : `${reserveBytes > 0 ? `${formatBytes(reserveBytes)} reserved` : 'No reserve'} · ${formatBytes(usableBytes)} usable for a load. Loads are checked against this reading.`}
                             </span>
                         </>
                     ) : metricsQuery.isPending ? (
@@ -215,6 +253,30 @@ export function LmStudioModelsSection({
                         </span>
                     )}
                 </div>
+                {fitConflict ? (
+                    <div
+                        role="status"
+                        className="nlp:mt-3 nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3"
+                    >
+                        <Badge tone="warning" variant="soft">Memory check</Badge>
+                        <span className="nlp:min-w-0 nlp:flex-1 nlp:text-sm nlp:text-muted-foreground">
+                            {fitConflict.message}
+                        </span>
+                        <Button
+                            isSecondary
+                            size="xsmall"
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                                const model = fitConflict.model;
+                                setFitConflict(null);
+                                load.mutate({ model, override: true });
+                            }}
+                        >
+                            Load anyway
+                        </Button>
+                    </div>
+                ) : null}
                 {conflict ? (
                     <div
                         role="status"
@@ -262,16 +324,17 @@ export function LmStudioModelsSection({
                             <tbody className="nlp:divide-y nlp:divide-border">
                                 {inventoryModels.map((model) => {
                                     const loaded = model.state.toLowerCase() === 'loaded';
-                                    const isRowLoading = (load.isPending && load.variables === model.id)
+                                    const isRowLoading = (load.isPending && load.variables?.model === model.id)
                                         || (tracked?.action === 'load' && tracked.model === model.id);
                                     const isRowUnloading = (unload.isPending && unload.variables === model.id)
                                         || (tracked?.action === 'unload' && tracked.model === model.id);
                                     const sizeBytes = typeof model.size_bytes === 'number' && model.size_bytes > 0
                                         ? model.size_bytes
                                         : null;
-                                    const fits = sizeBytes === null || availableBytes === null
+                                    const fits = sizeBytes === null || usableBytes === null
                                         ? null
-                                        : sizeBytes <= availableBytes;
+                                        : sizeBytes <= usableBytes;
+                                    const overrideFit = fits === false;
 
                                     return (
                                         <tr key={model.id}>
@@ -287,11 +350,23 @@ export function LmStudioModelsSection({
                                                 {model.type}
                                                 {model.quantization ? ` · ${model.quantization}` : ''}
                                                 {sizeBytes !== null ? ` · ${formatBytes(sizeBytes)}` : ''}
-                                                {fits === false ? (
+                                                {!loaded && sizeBytes !== null ? (
                                                     <div className="nlp:mt-1">
-                                                        <Badge tone="warning" variant="soft">
-                                                            Won&apos;t fit in available memory
+                                                        <Badge
+                                                            tone={fits === false ? 'warning' : fits === true ? 'success' : 'neutral'}
+                                                            variant="soft"
+                                                        >
+                                                            {fits === false
+                                                                ? `Won't fit in ${formatBytes(usableBytes)} usable`
+                                                                : fits === true
+                                                                    ? `Fits in ${formatBytes(usableBytes)} usable`
+                                                                    : 'Fit estimate unavailable'}
                                                         </Badge>
+                                                        <div className="nlp:mt-1 nlp:text-xs">
+                                                            {`${formatBytes(sizeBytes)} model`}
+                                                            {reserveBytes > 0 ? ` · ${formatBytes(reserveBytes)} reserve` : ''}
+                                                            {availableBytes !== null ? ` · ${formatBytes(availableBytes)} available` : ''}
+                                                        </div>
                                                     </div>
                                                 ) : null}
                                             </td>
@@ -312,12 +387,13 @@ export function LmStudioModelsSection({
                                                     <Button
                                                         size="xsmall"
                                                         type="button"
-                                                        aria-label={`Load ${model.id}`}
+                                                        isSecondary={overrideFit}
+                                                        aria-label={overrideFit ? `Load ${model.id} anyway` : `Load ${model.id}`}
                                                         aria-busy={isRowLoading || undefined}
-                                                        disabled={busy || fits === false}
-                                                        onClick={() => load.mutate(model.id)}
+                                                        disabled={busy}
+                                                        onClick={() => load.mutate({ model: model.id, override: overrideFit })}
                                                     >
-                                                        {isRowLoading ? 'Loading…' : 'Load'}
+                                                        {isRowLoading ? 'Loading…' : overrideFit ? 'Load anyway' : 'Load'}
                                                     </Button>
                                                 )}
                                             </td>
@@ -338,6 +414,31 @@ export function LmStudioModelsSection({
             ) : null}
         </>
     );
+}
+
+function errorCode(error: unknown): string | null {
+    if (typeof error !== 'object' || error === null) {
+        return null;
+    }
+
+    const candidate = error as {
+        response?: { data?: { error?: { code?: unknown } } };
+    };
+    const code = candidate.response?.data?.error?.code;
+
+    return typeof code === 'string' ? code : null;
+}
+
+function formatTimeout(ms: number): string {
+    if (ms % 60_000 === 0) {
+        const minutes = ms / 60_000;
+
+        return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+    }
+
+    const seconds = Math.round(ms / 1000);
+
+    return `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
 }
 
 function RoutingCoverageSection({ coverage }: { coverage: LmStudioRoutingCoverage }) {

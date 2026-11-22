@@ -227,6 +227,7 @@ export interface LmStudioModel {
 export interface LmStudioInventory {
     message: string | null;
     models: LmStudioModel[];
+    load_timeout_ms?: number | null;
 }
 
 export interface LmStudioModelControl {
@@ -282,6 +283,10 @@ export interface HostMetrics {
 
 export interface HostMetricsResponse {
     metrics: HostMetrics;
+    model_load: {
+        memory_reserve_bytes: number;
+        usable_memory_bytes: number | null;
+    };
 }
 
 export interface LmStudioRoutedModel {

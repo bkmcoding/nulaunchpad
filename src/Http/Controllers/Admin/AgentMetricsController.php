@@ -5,13 +5,20 @@ namespace NuLaunchpad\Http\Controllers\Admin;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use NuLaunchpad\Services\Agent\AgentException;
+use NuLaunchpad\Services\Agent\AgentInventoryClient;
 use NuLaunchpad\Services\Agent\CurlAgentTransport;
 use NuLaunchpad\Services\Agent\HostAgentClient;
 use NuLaunchpad\Services\Agent\HostAgentConfig;
+use NuLaunchpad\Services\LiteLlm\LmStudioModelService;
 use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
 
 class AgentMetricsController
 {
+    public function __construct(
+        private readonly ?AgentInventoryClient $client = null,
+    ) {
+    }
+
     public function __invoke(
         Request $request,
         ExtensionSettingsRegistry $settings,
@@ -23,8 +30,7 @@ class AgentMetricsController
         }
 
         try {
-            $config = HostAgentConfig::fromSettings($settings);
-            $client = $this->client($config);
+            $client = $this->client ?? $this->connect($settings);
             $payload = $client->hostMetrics();
         } catch (AgentException $exception) {
             return $this->failure($exception);
@@ -36,15 +42,31 @@ class AgentMetricsController
             return $this->error('invalid_response', 'The host agent returned invalid host metrics.', 502);
         }
 
+        $reserve = LmStudioModelService::memoryReserveBytes($settings);
+        $memory = $metrics['memory'] ?? null;
+        $available = is_array($memory) ? ($memory['available_bytes'] ?? null) : null;
+        $usable = LmStudioModelService::usableMemoryBytes(
+            is_numeric($available) ? (int) $available : null,
+            $reserve,
+        );
+
         return new JsonResponse(
-            ['metrics' => $metrics],
+            [
+                'metrics' => $metrics,
+                'model_load' => [
+                    'memory_reserve_bytes' => $reserve,
+                    'usable_memory_bytes' => $usable,
+                ],
+            ],
             200,
             ['Cache-Control' => 'no-store, private'],
         );
     }
 
-    private function client(HostAgentConfig $config): HostAgentClient
+    private function connect(ExtensionSettingsRegistry $settings): HostAgentClient
     {
+        $config = HostAgentConfig::fromSettings($settings);
+
         return new HostAgentClient(
             $config,
             new CurlAgentTransport($config->caFile, $config->curlPin()),

@@ -30,6 +30,11 @@ const (
 // upstream_timeout instead of an unreachable-server error.
 const LoadTimeoutMessage = "LM Studio did not answer before the load timeout. The model may still be loading."
 
+// UnloadTimeoutMessage is the equivalent message for an unload that did not
+// finish in time. Keeping it separate avoids telling an administrator that a
+// model may still be loading when they asked to unload it.
+const UnloadTimeoutMessage = "LM Studio did not answer before the unload timeout. The model may still be loaded."
+
 // ControlResult is the allowlisted view of an LM Studio load or unload
 // response. Only identifiers, state, and load duration leave the host.
 type ControlResult struct {
@@ -49,7 +54,9 @@ func (s Source) Load(ctx context.Context, target config.ModelsConfig, model stri
 	}
 
 	payload := map[string]string{"model": model}
-	status, instanceID, loadTime, message := s.post(ctx, target, loadPath, payload)
+	status, instanceID, loadTime, message := s.post(
+		ctx, target, loadPath, payload, target.EffectiveLoadTimeoutMS(), LoadTimeoutMessage,
+	)
 	if message != "" {
 		return ControlResult{}, message
 	}
@@ -65,7 +72,9 @@ func (s Source) Load(ctx context.Context, target config.ModelsConfig, model stri
 	}, ""
 }
 
-// Unload asks LM Studio to remove one loaded instance from memory.
+// Unload asks LM Studio to remove one loaded instance from memory. It shares
+// the service's model load timeout because there is no separate unload
+// setting; only the timeout message differs.
 func (s Source) Unload(ctx context.Context, target config.ModelsConfig, instanceID string) (ControlResult, string) {
 	instanceID = Identifier(instanceID)
 	if instanceID == "" {
@@ -73,7 +82,9 @@ func (s Source) Unload(ctx context.Context, target config.ModelsConfig, instance
 	}
 
 	payload := map[string]string{"instance_id": instanceID}
-	status, returnedInstance, _, message := s.post(ctx, target, unloadPath, payload)
+	status, returnedInstance, _, message := s.post(
+		ctx, target, unloadPath, payload, target.EffectiveLoadTimeoutMS(), UnloadTimeoutMessage,
+	)
 	if message != "" {
 		return ControlResult{}, message
 	}
@@ -97,6 +108,8 @@ func (s Source) post(
 	target config.ModelsConfig,
 	path string,
 	payload map[string]string,
+	timeoutMS int,
+	timeoutMessage string,
 ) (string, string, *float64, string) {
 	origin, ok := origins(target)
 	if !ok {
@@ -121,12 +134,12 @@ func (s Source) post(
 		client = health.NewHTTPClient()
 	}
 
-	clone := controlClient(client, time.Duration(target.EffectiveLoadTimeoutMS())*time.Millisecond)
+	clone := controlClient(client, time.Duration(timeoutMS)*time.Millisecond)
 
 	response, err := clone.Do(request)
 	if err != nil {
-		if loadTimedOut(ctx, err) {
-			return "", "", nil, LoadTimeoutMessage
+		if controlTimedOut(ctx, err) {
+			return "", "", nil, timeoutMessage
 		}
 
 		return "", "", nil, "The LM Studio server could not be reached."
@@ -190,10 +203,10 @@ func (s Source) post(
 	return status, instanceID, decoded.LoadTimeSeconds, ""
 }
 
-// controlClient gives model loads their full configured timeout. The shared
-// health transport has a 5s response-header timeout for fast probes; LM Studio
-// does not send load response headers until the model is in memory, which can
-// take longer than that even for a model that fits.
+// controlClient gives model control requests their full configured timeout.
+// The shared health transport has a 5s response-header timeout for fast probes;
+// LM Studio does not send load response headers until the model is in memory,
+// which can take longer than that even for a model that fits.
 func controlClient(base *http.Client, timeout time.Duration) *http.Client {
 	clone := *base
 	clone.Timeout = timeout
@@ -207,10 +220,10 @@ func controlClient(base *http.Client, timeout time.Duration) *http.Client {
 	return &clone
 }
 
-// loadTimedOut reports whether err means LM Studio accepted the request but
-// did not finish before the load timeout. A timeout while dialing never
-// reached the server, so it stays an unreachable-server error.
-func loadTimedOut(ctx context.Context, err error) bool {
+// controlTimedOut reports whether err means LM Studio accepted the request
+// but did not finish before the load or unload timeout. A timeout while
+// dialing never reached the server, so it stays an unreachable-server error.
+func controlTimedOut(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return true
 	}

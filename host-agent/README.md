@@ -16,8 +16,11 @@ and start/stop for existing allowlisted per-user LaunchAgents.
   action still requires a valid health block.
 - An opt-in read-only `models` action for `http` services. It only calls the
   configured `/api/v0/models` path, returns allowlisted fields (`id`, `type`,
-  `state`, `quantization`), and advertises `inventory.http` in `/v1/host`. It
-  sends no credential, so the target must accept unauthenticated reads.
+  `state`, `quantization`), and advertises `inventory.http` in `/v1/host`. The
+  response also includes `load_timeout_ms`, the service's effective
+  `models.load_timeout_ms`, so the Panel can show the agent's actual load and
+  unload budget. It sends no credential, so the target must accept
+  unauthenticated reads.
 - The same inventory adds `size_bytes` from the LM Studio CLI index
   (`~/.lmstudio/bin/lms ls --json`), which is the only local source of model
   sizes. A missing CLI or index leaves sizes null without failing the read.
@@ -93,15 +96,33 @@ Run as the service user, never as root:
 ```bash
 ./packaging/install-agent.sh \
   --binary ./nulaunchpad-agent \
-  --config "$HOME/Library/Application Support/NuLaunchpad/agent/config.toml"
+  --config ./agent-config.toml
 ```
+
+Pass the source config, not the installed copy. The installer refuses the
+installed config as its source so a failed validation cannot leave the running
+agent stopped.
 
 The installer creates `~/Library/Application Support/NuLaunchpad/agent`,
 `~/Library/Logs/NuLaunchpad`, and `~/Library/LaunchAgents` with owner-only
 permissions, copies the binary and config, renders the plist template with the
 current `HOME`, and bootstraps `gui/$(id -u)/com.nulaunchpad.agent`. It does not
 generate certificates, keys, or secrets, and it refuses configs that still
-contain `REPLACE_ME`. Use `--no-start` to install without bootstrapping.
+contain `REPLACE_ME`.
+
+The install is transactional. Before stopping the running agent, the new
+binary must validate the source config, key files, TLS pair, and launchd
+targets with `-validate-config`. The installer renders and lints the plist,
+backs up the current binary, config, and plist, and only then stops the agent.
+After bootstrapping it runs `-verify-host`, which makes a signed `GET /v1/host`
+and checks the protocol fields. If bootstrap or verification fails, the
+installer restores the backup and restarts the previous agent automatically.
+
+The signed check uses `https://<listen>` from the installed config and trusts
+the system roots plus the configured TLS certificate. Pass `--verify-url` when
+the advertised origin is a DNS name rather than the listen address, and `--ca`
+for a private CA bundle. Use `--no-start` to replace files without touching a
+running agent or running the signed check.
 
 Build a separate universal macOS archive with `npm run package:agent` from the
 repository root (or `./packaging/build-agent.sh` from this directory). The
@@ -116,12 +137,15 @@ From the repository root, run:
 npm run test:agent
 ```
 
-The test requires macOS, Go, OpenSSL, curl, `launchctl`, and `lsof`. It builds a
-dummy HTTP service and a signed client, generates a disposable certificate,
+The test requires macOS, Go, OpenSSL, curl, Perl, `launchctl`, `plutil`, and
+`lsof`. It builds a dummy HTTP service and a signed client, generates a
+disposable certificate,
 installs the agent with `packaging/install-agent.sh` under a temporary `HOME`,
 and uses unique `com.nulaunchpad.agent.smoke.<pid>` labels. It verifies an
 unsigned request is rejected, then checks `GET /v1/host`, `GET /v1/services`,
-and signed health for both `http` and `launchd` services. Control dispatch has Go
-unit/integration coverage but is not part of the disposable smoke script. The
-temporary plists, logs, and labels are removed on exit; the real agent label is
-not touched.
+and signed health for both `http` and `launchd` services. It also checks that an
+invalid replacement config is rejected before the running agent is stopped, and
+that a replacement which never answers the signed host check is rolled back and
+the previous agent is restarted. Control dispatch has Go unit/integration
+coverage but is not part of the disposable smoke script. The temporary plists,
+logs, and labels are removed on exit; the real agent label is not touched.

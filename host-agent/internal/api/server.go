@@ -295,9 +295,10 @@ func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID 
 	}
 
 	s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{
-		"service_id": service.ID,
-		"models":     models,
-		"message":    messagePtr,
+		"service_id":      service.ID,
+		"models":          models,
+		"message":         messagePtr,
+		"load_timeout_ms": service.Models.EffectiveLoadTimeoutMS(),
 	})
 
 	s.Audit.Write("models", map[string]any{
@@ -403,7 +404,9 @@ func (s *Server) executeModelControl(operationID string, target config.ModelsCon
 
 	if message != "" {
 		code := "upstream_error"
-		if ctx.Err() != nil || message == inventory.LoadTimeoutMessage {
+		if ctx.Err() != nil ||
+			message == inventory.LoadTimeoutMessage ||
+			message == inventory.UnloadTimeoutMessage {
 			code = "upstream_timeout"
 		}
 		s.finishModel(operation, operations.Failed, code, message)

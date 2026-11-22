@@ -82,11 +82,13 @@ class LmStudioModelControlController
         $field = $action === 'load' ? 'model' : 'instance_id';
         $validated = $request->validate([
             $field => ['required', 'string', 'max:200', 'regex:/^[^\x00-\x1F\x7F]+$/'],
+            'override' => ['sometimes', 'boolean'],
         ]);
         $identifier = (string) $validated[$field];
+        $override = $action === 'load' && (bool) ($validated['override'] ?? false);
 
         if ($action === 'load') {
-            $conflict = $this->models->memoryConflict($settings, $identifier);
+            $conflict = $this->models->memoryConflict($settings, $identifier, $override);
 
             if ($conflict !== null) {
                 return $this->error('insufficient_memory', $conflict, 409);

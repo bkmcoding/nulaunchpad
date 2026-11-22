@@ -245,8 +245,18 @@ class NuLaunchpadProvider extends ExtensionProvider
                 180000,
                 ['required', 'integer', 'min:10000', 'max:600000']
             )
-                ->label('Model load timeout (ms)')
-                ->help('Maximum time the browser waits for a model load, through the host agent or directly. Keep it below the Panel web server\'s limits (nginx fastcgi_read_timeout, PHP-FPM request_terminate_timeout, and any proxy read timeout), or the request is cut and the UI reports a failure while LM Studio keeps loading; refresh the Models tab to see the real state.')
+                ->label('Direct LM Studio load timeout (ms)')
+                ->help('Maximum time a direct LM Studio load request waits when no host agent is configured. Agent-routed loads use the host agent\'s models.load_timeout_ms setting instead; the Models tab shows that effective value. Keep a direct value below the Panel web server\'s limits (nginx fastcgi_read_timeout, PHP-FPM request_terminate_timeout, and any proxy read timeout), or the request is cut and the UI reports a failure while LM Studio keeps loading; refresh the Models tab to see the real state.')
+                ->field('number'),
+
+            ExtensionSettingDefinition::make(
+                'agent_model_memory_reserve_mb',
+                'agent_model_memory_reserve_mb',
+                2048,
+                ['required', 'integer', 'min:0', 'max:1048576']
+            )
+                ->label('Model memory reserve (MiB)')
+                ->help('Memory kept free for macOS and other applications when estimating whether an LM Studio model fits. Model loads compare the file size with available memory minus this reserve. The Models tab shows the estimate and offers an explicit Load anyway override. Set 0 to check against all available memory.')
                 ->field('number'),
         ]));
     }

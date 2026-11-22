@@ -13,6 +13,10 @@ final class LmStudioModelService
 {
     private const MAX_MODELS = 200;
 
+    public const DEFAULT_MEMORY_RESERVE_MB = 2048;
+
+    public const MAX_MEMORY_RESERVE_MB = 1048576;
+
     public function __construct(
         private readonly LmStudioTransport $transport = new CurlLiteLlmTransport(),
         private readonly ?AgentInventoryClient $agent = null,
@@ -21,9 +25,10 @@ final class LmStudioModelService
 
     /**
      * Read LM Studio's downloaded-model inventory, including whether each
-     * model is currently loaded. Only identifiers, type, state, and
-     * quantization are returned; paths and the rest of each entry stay on the
-     * server.
+     * model is currently loaded. Only identifiers, type, state, quantization,
+     * and size estimates are returned; paths and the rest of each entry stay
+     * on the server. An agent-backed read also reports the service's effective
+     * load timeout.
      *
      * When agent_lmstudio_service_id is set the read goes through the signed
      * host agent, so LM Studio can stay bound to loopback. Otherwise the panel
@@ -31,7 +36,8 @@ final class LmStudioModelService
      *
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>,
+     *     load_timeout_ms: int|null
      * }
      */
     public function inventory(ExtensionSettingsRegistry $settings): array
@@ -153,12 +159,43 @@ final class LmStudioModelService
     }
 
     /**
-     * Refuse a load that cannot fit in currently available host memory. A
-     * missing size, agent or metrics reading allows the load, because the
-     * control request reports those failures with better context.
+     * Memory kept free for macOS and other applications when estimating
+     * whether a model fits. The setting is stored in MiB.
      */
-    public function memoryConflict(ExtensionSettingsRegistry $settings, string $model): ?string
+    public static function memoryReserveBytes(ExtensionSettingsRegistry $settings): int
     {
+        $config = $settings->get('nulaunchpad');
+        $reserveMb = (int) $config->get('agent_model_memory_reserve_mb', self::DEFAULT_MEMORY_RESERVE_MB);
+        $reserveMb = min(self::MAX_MEMORY_RESERVE_MB, max(0, $reserveMb));
+
+        return $reserveMb * 1024 * 1024;
+    }
+
+    public static function usableMemoryBytes(?int $available, int $reserve): ?int
+    {
+        if ($available === null || $available < 0) {
+            return null;
+        }
+
+        return max(0, $available - $reserve);
+    }
+
+    /**
+     * Refuse a load that cannot fit in currently available host memory after
+     * the configured reserve. A missing size, agent or metrics reading allows
+     * the load, because the control request reports those failures with better
+     * context. An explicit override skips the estimate.
+     */
+    public function memoryConflict(
+        ExtensionSettingsRegistry $settings,
+        string $model,
+        bool $override = false,
+    ): ?string
+    {
+        if ($override) {
+            return null;
+        }
+
         $config = $settings->get('nulaunchpad');
         $agentServiceId = $config->get('agent_lmstudio_service_id', '');
 
@@ -193,18 +230,32 @@ final class LmStudioModelService
         }
 
         $available = $metrics['metrics']['memory']['available_bytes'] ?? null;
-        if ($size === null || $size <= 0 || ! is_numeric($available) || (int) $available < 0) {
+        $availableBytes = is_numeric($available) ? (int) $available : null;
+        $reserve = self::memoryReserveBytes($settings);
+        $usable = self::usableMemoryBytes($availableBytes, $reserve);
+
+        if ($size === null || $size <= 0 || $usable === null) {
             return null;
         }
 
-        if ($size <= (int) $available) {
+        if ($size <= $usable) {
             return null;
+        }
+
+        if ($reserve > 0) {
+            return sprintf(
+                'That model needs %s, but only %s is usable after the %s memory reserve (%s available on the host). Load it anyway to override the fit check, or unload a model or free memory.',
+                $this->formatBytes($size),
+                $this->formatBytes($usable),
+                $this->formatBytes($reserve),
+                $this->formatBytes($availableBytes),
+            );
         }
 
         return sprintf(
-            'That model needs %s but only %s is available on the host. Unload a model or free memory, then retry.',
+            'That model needs %s but only %s is available on the host. Load it anyway to override the fit check, or unload a model or free memory.',
             $this->formatBytes($size),
-            $this->formatBytes((int) $available),
+            $this->formatBytes($availableBytes),
         );
     }
 
@@ -248,6 +299,12 @@ final class LmStudioModelService
             : $this->transport->unloadModel($base, $identifier);
 
         if ($response->error !== null || $response->status === 0) {
+            if ($response->error === 'timeout') {
+                return $this->failed($action === 'load'
+                    ? 'LM Studio did not answer before the load timeout. The model may still be loading.'
+                    : 'LM Studio did not answer before the unload timeout. The model may still be loaded.');
+            }
+
             return $this->failed('The LM Studio server could not be reached.');
         }
 
@@ -387,7 +444,8 @@ final class LmStudioModelService
     /**
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>,
+     *     load_timeout_ms: int|null
      * }
      */
     private function agentInventory(ExtensionSettingsRegistry $settings, string $serviceId): array
@@ -421,10 +479,15 @@ final class LmStudioModelService
         }
 
         $message = $payload['message'] ?? null;
+        $loadTimeout = is_numeric($payload['load_timeout_ms'] ?? null)
+            && (int) $payload['load_timeout_ms'] > 0
+            ? (int) $payload['load_timeout_ms']
+            : null;
 
         return $this->result(
             is_string($message) && $message !== '' ? $message : null,
             $this->entries($entries),
+            $loadTimeout,
         );
     }
 
@@ -457,7 +520,7 @@ final class LmStudioModelService
 
     /**
      * @param list<mixed> $entries
-     * @return list<array{id: string, type: string, state: string, quantization: string|null}>
+     * @return list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>
      */
     private function entries(array $entries): array
     {
@@ -520,14 +583,16 @@ final class LmStudioModelService
      * @param list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}> $models
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>,
+     *     load_timeout_ms: int|null
      * }
      */
-    private function result(?string $message, array $models): array
+    private function result(?string $message, array $models, ?int $loadTimeout = null): array
     {
         return [
             'message' => $message,
             'models' => $models,
+            'load_timeout_ms' => $loadTimeout,
         ];
     }
 }

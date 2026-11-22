@@ -311,6 +311,15 @@ namespace {
             return $this->request('GET', $baseUrl, '/v1/models', $apiKey);
         }
 
+        public function chatCompletion(
+            string $baseUrl,
+            ?string $apiKey,
+            array $payload,
+            int $timeoutMs = 20000,
+        ): LiteLlmResponse {
+            return $this->request('POST', $baseUrl, '/v1/chat/completions', $apiKey ?? '', $payload);
+        }
+
         public function request(
             string $method,
             string $baseUrl,

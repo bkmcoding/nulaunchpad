@@ -31,6 +31,14 @@ and start/stop for existing allowlisted per-user LaunchAgents.
   `models.control`. A load may also carry `context_length` (1 to 10000000),
   `flash_attention`, `eval_batch_size` (at least 1), `num_experts` (at least 1),
   and `offload_kv_cache_to_gpu`, which are forwarded to LM Studio unchanged.
+- `POST /v1/services/{id}/models/swap` for a safe model swap on a host that
+  can hold only one model at a time. The signed body carries the target
+  `model`, the current `instance_id`, and the same optional load settings. The
+  agent unloads the current instance first, then loads the target, in one
+  background operation with one operation ID. A failed unload stops the swap
+  before the load. A service configured with both `load` and `unload`
+  advertises `models.swap`; the operation gets twice the configured load budget
+  plus a small buffer for the two LM Studio calls.
 - `POST /v1/services/{id}/models/estimate` runs the local
   `lms load --estimate-only` command for one bounded model identifier and an
   optional `context_length`, and returns LM Studio's GPU/total memory estimate,
@@ -48,12 +56,13 @@ and start/stop for existing allowlisted per-user LaunchAgents.
   Unreadable values stay null rather than 0.
 - `GET /v1/host`, `GET /v1/services`, `POST /v1/services/{id}/health`,
   `GET /v1/services/{id}/models`, `POST /v1/services/{id}/models/load`,
-  `POST /v1/services/{id}/models/unload`, `POST /v1/services/{id}/start`,
+  `POST /v1/services/{id}/models/unload`, `POST /v1/services/{id}/models/swap`,
+  `POST /v1/services/{id}/start`,
   `POST /v1/services/{id}/stop`, and `GET /v1/operations/{id}`.
 - A durable file-backed operation/idempotency store, per-service lock, strict
   pre-dispatch audit, launchd bootstrap/kickstart/bootout, a 30-second operation
   deadline, and restart recovery (`running` becomes terminal `unknown`, never
-  re-dispatched). Model load/unload operations share the store and the
+  re-dispatched). Model load/unload/swap operations share the store and the
   per-service lock, so a second control request for the same service is
   rejected while one is running.
 - No queue worker, configuration-write endpoint, plist creation, shell, or

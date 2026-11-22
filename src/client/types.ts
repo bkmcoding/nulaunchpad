@@ -216,6 +216,12 @@ export interface LiteLlmModelMap {
     models: LiteLlmModelMapEntry[];
 }
 
+export interface LiteLlmModelAliasResult {
+    alias: string;
+    upstream: string;
+    action: 'created' | 'updated' | 'unchanged';
+}
+
 export interface LmStudioModel {
     id: string;
     type: string;
@@ -251,7 +257,7 @@ export type LmStudioOperationState =
 export interface LmStudioOperation {
     id: string;
     service_id: string;
-    action: 'load' | 'unload';
+    action: 'load' | 'unload' | 'swap';
     state: LmStudioOperationState;
     accepted_at: string;
     started_at: string | null;
@@ -263,6 +269,19 @@ export interface LmStudioOperation {
 export interface LmStudioControlResponse {
     operation: LmStudioOperation | null;
     result: LmStudioModelControl | null;
+}
+
+export interface LmStudioSmokeResult {
+    ok: boolean;
+    route: 'litellm' | 'lmstudio';
+    model: string;
+    alias: string | null;
+    prompt: string;
+    response: string | null;
+    latency_ms: number | null;
+    http_status: number | null;
+    error_code: string | null;
+    error: string | null;
 }
 
 export interface LmStudioEstimate {

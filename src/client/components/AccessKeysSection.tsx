@@ -18,7 +18,7 @@ Content-Type: application/json
 {
   "key_alias": "nulaunchpad-management",
   "user_id": "<proxy-admin-user-id>",
-  "allowed_routes": ["/key/list", "/key/generate", "/key/delete", "/model/info"]
+  "allowed_routes": ["/key/list", "/key/generate", "/key/delete", "/model/info", "/model/new", "/model/update"]
 }`;
 
 const durationOptions = [

@@ -36,6 +36,7 @@ vi.mock('../src/client/api', () => ({
     getServers: vi.fn(),
     loadAdminLmStudioModel: vi.fn(),
     refreshAdminServiceHealth: vi.fn(),
+    swapAdminLmStudioModel: vi.fn(),
     unloadAdminLmStudioModel: vi.fn(),
 }));
 

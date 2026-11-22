@@ -369,6 +369,42 @@ $assert(! isset($estimateRequest['headers']['Idempotency-Key']), 'read-only mode
 $assert($estimate['estimate']['confidence'] === 'LOW', 'model estimate lost its confidence');
 $assert($estimate['estimate']['total_memory_bytes'] === 2147483648, 'model estimate lost its total memory');
 
+$swapOperation = $controlClient->startModelSwap(
+    'lmstudio',
+    'local-tts',
+    'local-llm',
+    new LmStudioLoadOptions(contextLength: 8192, flashAttention: true),
+);
+$swapRequest = $modelControlTransport->requests[4];
+$assert(
+    parse_url($swapRequest['url'], PHP_URL_PATH) === '/v1/services/lmstudio/models/swap',
+    'model swap target was '.parse_url($swapRequest['url'], PHP_URL_PATH),
+);
+$assert(
+    $swapRequest['body'] === '{"model":"local-tts","instance_id":"local-llm","context_length":8192,"flash_attention":true}',
+    'model swap body was '.$swapRequest['body'],
+);
+$assert(
+    $swapRequest['headers']['X-NLP-Signature'] === HostAgentSigner::sign(
+        'POST',
+        '/v1/services/lmstudio/models/swap',
+        'nlp-test-1',
+        $swapRequest['headers']['X-NLP-Timestamp'],
+        $swapRequest['headers']['X-NLP-Nonce'],
+        $swapRequest['headers']['X-NLP-Request-Id'],
+        $swapRequest['headers']['Idempotency-Key'],
+        $swapRequest['body'],
+        $secret,
+    ),
+    'model swap signature does not cover the JSON body',
+);
+$assert($swapOperation->state === 'queued', 'model swap did not return a queued operation');
+$assert($swapOperation->action === 'swap', 'model swap operation lost its action');
+$assert(
+    ($swapRequest['headers']['Idempotency-Key'] ?? '') !== $controlRequest['headers']['Idempotency-Key'],
+    'model swap reused the load idempotency key',
+);
+
 $invalidEstimateTransport = new class implements AgentTransport {
     public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
     {

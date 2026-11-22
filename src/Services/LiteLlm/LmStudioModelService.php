@@ -165,6 +165,86 @@ final class LmStudioModelService
     }
 
     /**
+     * Unload the current instance and load the target as one agent operation.
+     * This is agent-only: the Panel cannot make the two direct LM Studio
+     * requests atomic, and an unload followed by a failed load must be visible
+     * as one tracked result.
+     *
+     * @return array{
+     *     operation: array<string, mixed>|null,
+     *     result: array{
+     *         message: string|null,
+     *         model: string|null,
+     *         status: string|null,
+     *         instance_id: string|null,
+     *         load_time_seconds: float|null
+     *     }|null
+     * }
+     */
+    public function swap(
+        ExtensionSettingsRegistry $settings,
+        string $model,
+        string $instanceId,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
+    ): array {
+        $model = $this->text($model, 200);
+        $instanceId = $this->text($instanceId, 200);
+
+        if ($model === null || $instanceId === null) {
+            return $this->failed('The model or instance identifier is not valid.');
+        }
+
+        $config = $settings->get('nulaunchpad');
+        $agentServiceId = $config->get('agent_lmstudio_service_id', '');
+
+        if (! is_string($agentServiceId) || $agentServiceId === '') {
+            return $this->failed(
+                'Swapping models needs the host agent, which unloads the current model before loading the target.',
+            );
+        }
+
+        try {
+            $client = $this->agentClient($settings);
+            $host = $client->host();
+        } catch (AgentException $exception) {
+            return $this->failed($this->agentFailure($exception));
+        }
+
+        $capabilities = $host['capabilities'] ?? null;
+
+        if (! is_array($capabilities) || ! in_array('models.control', $capabilities, true)) {
+            return $this->failed(
+                'The host agent does not support model load or unload requests yet. Update the agent to a build that advertises models.control, then retry.',
+            );
+        }
+
+        if (! in_array('models.swap', $capabilities, true)) {
+            return $this->failed(
+                'The host agent does not support safe model swaps yet. Update the agent to a build that advertises models.swap, then retry.',
+            );
+        }
+
+        $options = $this->clampContext($settings, $model, $options);
+
+        try {
+            $operation = $client->startModelSwap($agentServiceId, $model, $instanceId, $options);
+        } catch (AgentException $exception) {
+            if ($exception->errorCode === 'control_in_progress') {
+                throw $exception;
+            }
+
+            $message = match ($exception->errorCode) {
+                'agent_forbidden' => 'The host agent service does not allow model load or unload requests. Add the load and unload actions to that service and restart the agent.',
+                default => $this->agentFailure($exception),
+            };
+
+            return $this->failed($message);
+        }
+
+        return ['operation' => $operation->toArray(), 'result' => null];
+    }
+
+    /**
      * Read the current state of one queued model operation through the agent.
      *
      * @return array{operation: array<string, mixed>}

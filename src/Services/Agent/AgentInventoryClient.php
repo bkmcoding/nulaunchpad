@@ -28,6 +28,13 @@ interface AgentInventoryClient
         LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): AgentOperation;
 
+    public function startModelSwap(
+        string $serviceId,
+        string $model,
+        string $instanceId,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
+    ): AgentOperation;
+
     /**
      * @return array{estimate: array<string, mixed>, message: null}|array{estimate: null, message: string}
      */

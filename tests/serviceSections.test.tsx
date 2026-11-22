@@ -33,7 +33,10 @@ import {
     loadAdminLmStudioModel,
     revokeAdminAccessKey,
     revokeAdminLiteLlmKey,
+    smokeAdminLmStudioModel,
+    swapAdminLmStudioModel,
     unloadAdminLmStudioModel,
+    upsertAdminLiteLlmModelAlias,
 } from '../src/client/api';
 import { makeServer } from './helpers';
 
@@ -54,7 +57,10 @@ vi.mock('../src/client/api', async (importOriginal) => {
         getAgentMetrics: vi.fn(),
         loadAdminLmStudioModel: vi.fn(),
         estimateAdminLmStudioModel: vi.fn(),
+        smokeAdminLmStudioModel: vi.fn(),
+        swapAdminLmStudioModel: vi.fn(),
         unloadAdminLmStudioModel: vi.fn(),
+        upsertAdminLiteLlmModelAlias: vi.fn(),
     };
 });
 
@@ -160,7 +166,7 @@ function renderSection(element: ReactElement) {
     );
 }
 
-function operation(action: 'load' | 'unload', state: 'running' | 'succeeded' = 'succeeded') {
+function operation(action: 'load' | 'unload' | 'swap', state: 'running' | 'succeeded' = 'succeeded') {
     return {
         id: 'op_' + 'a'.repeat(32),
         service_id: 'lmstudio-inventory',
@@ -188,6 +194,27 @@ beforeEach(() => {
     vi.mocked(unloadAdminLmStudioModel).mockResolvedValue({
         operation: operation('unload'),
         result: null,
+    });
+    vi.mocked(swapAdminLmStudioModel).mockResolvedValue({
+        operation: operation('swap'),
+        result: null,
+    });
+    vi.mocked(smokeAdminLmStudioModel).mockResolvedValue({
+        ok: true,
+        route: 'litellm',
+        model: 'local-llm',
+        alias: 'local-chat',
+        prompt: 'Reply with exactly: pong',
+        response: 'pong',
+        latency_ms: 120,
+        http_status: 200,
+        error_code: null,
+        error: null,
+    });
+    vi.mocked(upsertAdminLiteLlmModelAlias).mockResolvedValue({
+        alias: 'local-llm',
+        upstream: 'openai/local-llm',
+        action: 'created',
     });
     vi.mocked(getAdminLmStudioOperation).mockResolvedValue(operation('load'));
     vi.mocked(getAgentMetrics).mockResolvedValue({
@@ -500,6 +527,109 @@ describe('service page sections', () => {
         expect(screen.queryByText('Routing coverage')).not.toBeInTheDocument();
     });
 
+    it('prefills and confirms a LiteLLM alias for an unrouted model', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                {
+                    id: 'qwen/qwen3.8-27b',
+                    type: 'llm',
+                    state: 'not-loaded',
+                    quantization: 'Q4',
+                    size_bytes: null,
+                },
+            ],
+        });
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({ message: null, models: [] });
+        vi.mocked(upsertAdminLiteLlmModelAlias).mockResolvedValue({
+            alias: 'qwen-qwen3-8-27b',
+            upstream: 'openai/qwen/qwen3.8-27b',
+            action: 'created',
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', {
+            name: 'Add LiteLLM route for qwen/qwen3.8-27b',
+        }));
+
+        expect(screen.getByRole('dialog', { name: 'Create LiteLLM alias' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Model alias')).toHaveValue('qwen-qwen3-8-27b');
+        expect(screen.getByText('openai/qwen/qwen3.8-27b')).toBeInTheDocument();
+        expect(upsertAdminLiteLlmModelAlias).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: 'Create alias' }));
+
+        await waitFor(() => {
+            expect(upsertAdminLiteLlmModelAlias).toHaveBeenCalledWith(
+                2,
+                'qwen-qwen3-8-27b',
+                'qwen/qwen3.8-27b'
+            );
+        });
+        await waitFor(() => {
+            expect(getAdminLiteLlmModelMap).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    it('fixes an existing alias after showing the prefilled collision', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({
+            message: null,
+            models: [{ alias: 'local-llm', upstream: 'openai/old-model' }],
+        });
+        vi.mocked(upsertAdminLiteLlmModelAlias).mockResolvedValue({
+            alias: 'local-llm',
+            upstream: 'openai/local-llm',
+            action: 'updated',
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', {
+            name: 'Add LiteLLM route for local-llm',
+        }));
+
+        expect(screen.getByRole('dialog', { name: 'Fix LiteLLM alias' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Model alias')).toHaveValue('local-llm');
+        expect(screen.getByText(/Its single deployment will be pointed at this model/)).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Fix alias' }));
+
+        await waitFor(() => {
+            expect(upsertAdminLiteLlmModelAlias).toHaveBeenCalledWith(2, 'local-llm', 'local-llm');
+        });
+    });
+
+    it('does not submit an invalid prefilled alias', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', {
+            name: 'Add LiteLLM route for local-llm',
+        }));
+        await user.clear(screen.getByLabelText('Model alias'));
+        await user.type(screen.getByLabelText('Model alias'), 'bad alias');
+
+        expect(screen.getByRole('button', { name: 'Create alias' })).toBeDisabled();
+        expect(screen.getByText(/Start with a letter or number/)).toBeInTheDocument();
+        expect(upsertAdminLiteLlmModelAlias).not.toHaveBeenCalled();
+    });
+
     it('shows the underlying error when the model inventory cannot be read', async () => {
         vi.mocked(getAdminLmStudioModels).mockRejectedValue({
             isAxiosError: true,
@@ -520,6 +650,97 @@ describe('service page sections', () => {
         expect(await screen.findByText(
             'The LM Studio model list could not be read. The host agent could not be reached.'
         )).toBeInTheDocument();
+    });
+
+    it('smoke-tests a loaded routed model through its LiteLLM alias', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({
+            message: null,
+            models: [{ alias: 'local-chat', upstream: 'openai/local-llm' }],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Smoke test local-llm' }));
+
+        expect(smokeAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', 'local-chat');
+        expect(await screen.findByText('Smoke test passed')).toBeInTheDocument();
+        expect(screen.getByText('LiteLLM alias local-chat')).toBeInTheDocument();
+        expect(screen.getByText('120 ms')).toBeInTheDocument();
+        expect(screen.getByText('HTTP 200')).toBeInTheDocument();
+        expect(screen.getByText(/pong/)).toBeInTheDocument();
+    });
+
+    it('smoke-tests an unrouted loaded model directly and shows a backend error', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+        vi.mocked(smokeAdminLmStudioModel).mockResolvedValue({
+            ok: false,
+            route: 'lmstudio',
+            model: 'local-llm',
+            alias: null,
+            prompt: 'Reply with exactly: pong',
+            response: null,
+            latency_ms: null,
+            http_status: null,
+            error_code: 'unreachable',
+            error: 'The LM Studio server could not be reached.',
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Smoke test local-llm' }));
+
+        expect(smokeAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', null);
+        expect(await screen.findByText('Smoke test failed')).toBeInTheDocument();
+        expect(screen.getByText('LM Studio direct')).toBeInTheDocument();
+        expect(screen.getByText('The LM Studio server could not be reached.')).toBeInTheDocument();
+    });
+
+    it('shows a LiteLLM routing error with its latency and status', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+        vi.mocked(getAdminLiteLlmModelMap).mockResolvedValue({
+            message: null,
+            models: [{ alias: 'local-chat', upstream: 'openai/local-llm' }],
+        });
+        vi.mocked(smokeAdminLmStudioModel).mockResolvedValue({
+            ok: false,
+            route: 'litellm',
+            model: 'local-llm',
+            alias: 'local-chat',
+            prompt: 'Reply with exactly: pong',
+            response: null,
+            latency_ms: 42,
+            http_status: 404,
+            error_code: 'model_not_found',
+            error: 'LiteLLM could not route alias local-chat. Check the model map and the stored key\'s access to it.',
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Smoke test local-llm' }));
+
+        expect(await screen.findByText('Smoke test failed')).toBeInTheDocument();
+        expect(screen.getByText('42 ms')).toBeInTheDocument();
+        expect(screen.getByText('HTTP 404')).toBeInTheDocument();
+        expect(screen.getByText(/could not route alias local-chat/)).toBeInTheDocument();
     });
 
     it('loads a downloaded model on demand and refreshes the inventory', async () => {
@@ -984,6 +1205,180 @@ describe('service page sections', () => {
                 offloadKvCacheToGpu: null,
             });
         });
+    });
+
+    it('estimates the target and swaps it in as one agent operation', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: 21474836480 },
+                {
+                    id: 'local-tts',
+                    type: 'llm',
+                    state: 'not-loaded',
+                    quantization: 'Q4',
+                    size_bytes: null,
+                    max_context_length: 32768,
+                },
+            ],
+            load_timeout_ms: 180000,
+        });
+        vi.mocked(estimateAdminLmStudioModel).mockResolvedValue({
+            estimate: {
+                model: 'local-tts',
+                context_length: 8192,
+                total_memory_bytes: 21474836480,
+                confidence: 'LOW',
+                message: null,
+            },
+            message: null,
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.type(await screen.findByLabelText('Context length for local-tts'), '8192');
+        await user.click(screen.getByRole('button', { name: 'Swap in local-tts for local-llm' }));
+
+        await waitFor(() => {
+            expect(estimateAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-tts', 8192);
+        });
+        await waitFor(() => {
+            expect(swapAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-tts', 'local-llm', {
+                contextLength: 8192,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
+        });
+        expect(loadAdminLmStudioModel).not.toHaveBeenCalled();
+        expect(unloadAdminLmStudioModel).not.toHaveBeenCalled();
+    });
+
+    it('polls one operation while a model swap is running', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: 42949672960 },
+                { id: 'local-tts', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+            load_timeout_ms: 180000,
+        });
+        vi.mocked(estimateAdminLmStudioModel).mockResolvedValue({
+            estimate: {
+                model: 'local-tts',
+                total_memory_bytes: 21474836480,
+            },
+            message: null,
+        });
+        vi.mocked(swapAdminLmStudioModel).mockResolvedValue({
+            operation: operation('swap', 'running'),
+            result: null,
+        });
+        vi.mocked(getAdminLmStudioOperation)
+            .mockResolvedValueOnce(operation('swap', 'running'))
+            .mockResolvedValue(operation('swap'));
+
+        renderSection(<LmStudioModelsSection serviceId={2} pollIntervalMs={10} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Swap in local-tts for local-llm' }));
+
+        expect(await screen.findByText(/Swapping local-tts in/)).toBeInTheDocument();
+        await waitFor(() => {
+            expect(getAdminLmStudioOperation).toHaveBeenCalledWith(2, operation('swap').id);
+        });
+        await waitFor(() => {
+            expect(screen.queryByText(/Swapping local-tts in/)).not.toBeInTheDocument();
+        }, { timeout: 2_000 });
+        expect(swapAdminLmStudioModel).toHaveBeenCalledTimes(1);
+    });
+
+    it('requires confirmation when a swap has no memory estimate', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+                { id: 'local-tts', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+            load_timeout_ms: 180000,
+        });
+        vi.mocked(estimateAdminLmStudioModel).mockResolvedValue({
+            estimate: null,
+            message: 'The LM Studio CLI is unavailable, so no memory estimate can be made.',
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Swap in local-tts for local-llm' }));
+
+        expect(await screen.findByText('Memory check')).toBeInTheDocument();
+        expect(screen.getByText(/could not estimate local-tts/)).toBeInTheDocument();
+        expect(swapAdminLmStudioModel).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: 'Swap anyway' }));
+
+        await waitFor(() => {
+            expect(swapAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-tts', 'local-llm', {
+                contextLength: null,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
+        });
+    });
+
+    it('requires confirmation when the target cannot fit on the host at all', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: 42949672960 },
+                { id: 'local-tts', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+            load_timeout_ms: 180000,
+        });
+        vi.mocked(estimateAdminLmStudioModel).mockResolvedValue({
+            estimate: {
+                model: 'local-tts',
+                context_length: 32768,
+                total_memory_bytes: 75161927680,
+            },
+            message: null,
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Swap in local-tts for local-llm' }));
+
+        expect(await screen.findByText(/would leave at most 62\.0 GiB usable/)).toBeInTheDocument();
+        expect(swapAdminLmStudioModel).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: 'Swap anyway' }));
+
+        await waitFor(() => {
+            expect(swapAdminLmStudioModel).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    it('does not offer a swap when more than one model is loaded', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+                { id: 'local-tts', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null },
+                { id: 'local-small', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+            load_timeout_ms: 180000,
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByRole('button', { name: 'Load local-small' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^Swap in / })).not.toBeInTheDocument();
     });
 
     it('loads when the LM Studio estimate is unavailable', async () => {

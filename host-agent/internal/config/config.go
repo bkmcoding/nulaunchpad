@@ -420,7 +420,7 @@ func isTailscaleAddress(ip net.IP) bool {
 }
 
 func (c Config) Capabilities() []string {
-	capabilities := make([]string, 0, 7)
+	capabilities := make([]string, 0, 8)
 
 	for _, service := range c.Services {
 		switch service.Kind {
@@ -433,6 +433,9 @@ func (c Config) Capabilities() []string {
 			}
 			if service.HasAction("load") || service.HasAction("unload") {
 				capabilities = appendUnique(capabilities, "models.control")
+			}
+			if service.HasAction("load") && service.HasAction("unload") {
+				capabilities = appendUnique(capabilities, "models.swap")
 			}
 		case "launchd":
 			if service.HasAction("health") {

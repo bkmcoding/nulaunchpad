@@ -42,7 +42,7 @@ final class AgentOperation
         if (! is_string($serviceId) || ! preg_match(self::SERVICE_PATTERN, $serviceId)) {
             throw new AgentException('invalid_response', 'The host agent returned an invalid operation service.', 502);
         }
-        if (! in_array($action, ['start', 'stop', 'load', 'unload'], true)) {
+        if (! in_array($action, ['start', 'stop', 'load', 'unload', 'swap'], true)) {
             throw new AgentException('invalid_response', 'The host agent returned an invalid operation action.', 502);
         }
         if (! is_string($state) || ! in_array($state, self::STATES, true)) {

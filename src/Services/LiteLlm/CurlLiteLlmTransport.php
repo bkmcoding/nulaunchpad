@@ -22,6 +22,33 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
         return $this->send('GET', $baseUrl, '/api/v0/models', null);
     }
 
+    /**
+     * @param array<string, mixed> $payload
+     */
+    public function chatCompletion(
+        string $baseUrl,
+        ?string $apiKey,
+        array $payload,
+        int $timeoutMs = 20000,
+    ): LiteLlmResponse {
+        if ($apiKey !== null && ($apiKey === '' || preg_match('/[\r\n]/', $apiKey))) {
+            return new LiteLlmResponse(0, '', 0, 'invalid_key');
+        }
+
+        if ($timeoutMs < 1) {
+            return new LiteLlmResponse(0, '', 0, 'invalid_request');
+        }
+
+        return $this->send(
+            'POST',
+            $baseUrl,
+            '/v1/chat/completions',
+            $apiKey,
+            $payload,
+            $timeoutMs,
+        );
+    }
+
     public function loadModel(
         string $baseUrl,
         string $model,

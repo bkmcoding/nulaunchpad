@@ -139,6 +139,45 @@ final class HostAgentClient implements AgentInventoryClient
             self::MODEL_CONTROL_TIMEOUT_MS,
         );
 
+        return $this->operationFromResponse($response, $serviceId, $action);
+    }
+
+    /**
+     * Ask the agent to queue one swap: unload the current instance, then load
+     * the target model. The agent returns one operation for the whole sequence.
+     */
+    public function startModelSwap(
+        string $serviceId,
+        string $model,
+        string $instanceId,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
+    ): AgentOperation {
+        $this->assertServiceId($serviceId);
+
+        $payload = [
+            'model' => $this->identifier($model),
+            'instance_id' => $this->identifier($instanceId),
+        ] + $options->payload();
+        $requestId = HostAgentSigner::requestId();
+
+        $response = $this->request(
+            'POST',
+            '/v1/services/' . $serviceId . '/models/swap',
+            $requestId,
+            $requestId,
+            true,
+            json_encode($payload, JSON_THROW_ON_ERROR),
+            self::MODEL_CONTROL_TIMEOUT_MS,
+        );
+
+        return $this->operationFromResponse($response, $serviceId, 'swap');
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     */
+    private function operationFromResponse(array $response, string $serviceId, string $action): AgentOperation
+    {
         if (! is_array($response['operation'] ?? null)) {
             throw new AgentException(
                 'agent_outdated',

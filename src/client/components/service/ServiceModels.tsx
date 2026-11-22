@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Input, Switch, httpErrorToHuman, toast } from '@pterodactyl/sdk';
+import { Alert, Badge, Button, Dialog, Input, Switch, httpErrorToHuman, toast } from '@pterodactyl/sdk';
 import {
     estimateAdminLmStudioModel,
     getAgentMetrics,
@@ -8,22 +8,33 @@ import {
     getAdminLmStudioOperation,
     getAdminLmStudioModels,
     loadAdminLmStudioModel,
+    smokeAdminLmStudioModel,
+    swapAdminLmStudioModel,
     unloadAdminLmStudioModel,
+    upsertAdminLiteLlmModelAlias,
     type LmStudioLoadOptions,
 } from '../../api';
-import { apiErrorMessage, formatBytes, lmStudioRoutingCoverage, pressureLabel } from '../../logic';
+import {
+    apiErrorMessage,
+    formatBytes,
+    lmStudioRoutingCoverage,
+    modelAliasFromModelId,
+    pressureLabel,
+} from '../../logic';
 import type {
     LmStudioEstimate,
     LmStudioModel,
     LmStudioOperation,
     LmStudioOperationState,
     LmStudioRoutingCoverage,
+    LmStudioSmokeResult,
     Tone,
 } from '../../types';
 import { ServiceSection } from './ServicePrimitives';
 
-type TrackedOperation = { id: string; action: 'load' | 'unload'; model: string };
+type TrackedOperation = { id: string; action: 'load' | 'unload' | 'swap'; model: string };
 type LoadRequest = { model: string; override: boolean; options: LmStudioLoadOptions };
+type SwapRequest = { model: string; instanceId: string; options: LmStudioLoadOptions };
 type LoadDraft = {
     contextLength: string;
     evalBatchSize: string;
@@ -31,7 +42,9 @@ type LoadDraft = {
     flashAttention: boolean;
     offloadKvCache: 'default' | 'gpu' | 'cpu';
 };
-type FitConflict = { request: LoadRequest; message: string };
+type FitConflict =
+    | { kind: 'load'; request: LoadRequest; message: string }
+    | { kind: 'swap'; request: SwapRequest; message: string };
 
 const EMPTY_DRAFT: LoadDraft = {
     contextLength: '',
@@ -72,7 +85,12 @@ export function LmStudioModelsSection({
     const [loadDrafts, setLoadDrafts] = useState<Record<string, LoadDraft>>({});
     const [estimates, setEstimates] = useState<Record<string, LmStudioEstimate>>({});
     const [estimateErrors, setEstimateErrors] = useState<Record<string, string>>({});
-    const [checkingLoad, setCheckingLoad] = useState<string | null>(null);
+    const [checkingModel, setCheckingModel] = useState<string | null>(null);
+    const [routeTarget, setRouteTarget] = useState<LmStudioModel | null>(null);
+    const [routeAlias, setRouteAlias] = useState('');
+    const [routeError, setRouteError] = useState<string | null>(null);
+    const [smokeResults, setSmokeResults] = useState<Record<string, LmStudioSmokeResult>>({});
+    const [smokeErrors, setSmokeErrors] = useState<Record<string, string>>({});
     const inventoryQuery = useQuery({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
         queryFn: () => getAdminLmStudioModels(serviceId),
@@ -131,20 +149,31 @@ export function LmStudioModelsSection({
     const refreshInventory = () => queryClient.invalidateQueries({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
     });
-    const finish = (operation: LmStudioOperation, action: 'load' | 'unload', model: string) => {
+    const finish = (
+        operation: LmStudioOperation,
+        action: 'load' | 'unload' | 'swap',
+        model: string
+    ) => {
         setTracked(null);
 
         if (operation.state === 'succeeded' || operation.state === 'noop') {
-            toast.success(`${model} is ${action === 'load' ? 'loaded' : 'unloaded'}.`);
+            toast.success(
+                action === 'swap'
+                    ? `Swapped to ${model}.`
+                    : `${model} is ${action === 'load' ? 'loaded' : 'unloaded'}.`
+            );
         } else {
-            const timeoutMessage = action === 'load'
-                ? 'LM Studio did not answer before the load timeout. The model may still be loading.'
-                : 'LM Studio did not answer before the unload timeout. The model may still be loaded.';
+            const timeoutMessage = action === 'swap'
+                ? 'The swap did not finish before the agent timeout. Check the model list for its current state.'
+                : action === 'load'
+                    ? 'LM Studio did not answer before the load timeout. The model may still be loading.'
+                    : 'LM Studio did not answer before the unload timeout. The model may still be loaded.';
+            const failure = action === 'load' ? 'Load' : action === 'unload' ? 'Unload' : 'Swap';
             toast.error(
                 operation.message
                 || (operation.error_code === 'upstream_timeout'
                     ? timeoutMessage
-                    : `${action === 'load' ? 'Load' : 'Unload'} failed.`)
+                    : `${failure} failed.`)
             );
         }
 
@@ -181,7 +210,7 @@ export function LmStudioModelsSection({
             const message = apiErrorMessage(error, httpErrorToHuman(error));
 
             if (errorCode(error) === 'insufficient_memory') {
-                setFitConflict({ request, message });
+                setFitConflict({ kind: 'load', request, message });
             } else {
                 setConflict(message);
             }
@@ -248,6 +277,82 @@ export function LmStudioModelsSection({
             toast.error(message);
         },
     });
+    const swap = useMutation({
+        mutationFn: ({ model, instanceId, options }: SwapRequest) =>
+            swapAdminLmStudioModel(serviceId, model, instanceId, options),
+        onMutate: () => {
+            setConflict(null);
+            setFitConflict(null);
+        },
+        onSuccess: (response, request) => {
+            if (response.operation) {
+                if (isTerminalOperation(response.operation.state)) {
+                    finish(response.operation, 'swap', request.model);
+                } else {
+                    setTracked({ id: response.operation.id, action: 'swap', model: request.model });
+                }
+
+                return;
+            }
+
+            if (response.result?.message) {
+                toast.error(response.result.message);
+            } else {
+                toast.success(`Swapped to ${request.model}.`);
+            }
+            void refreshInventory();
+        },
+        onError: (error) => {
+            const message = apiErrorMessage(error, httpErrorToHuman(error));
+            setConflict(message);
+            toast.error(message);
+        },
+    });
+    const route = useMutation({
+        mutationFn: ({ alias, model }: { alias: string; model: string }) =>
+            upsertAdminLiteLlmModelAlias(serviceId, alias, model),
+        onSuccess: async (result) => {
+            setRouteTarget(null);
+            setRouteError(null);
+
+            if (result.action === 'created') {
+                toast.success(`Created ${result.alias} for ${result.upstream}.`);
+            } else if (result.action === 'updated') {
+                toast.success(`Updated ${result.alias} to route to ${result.upstream}.`);
+            } else {
+                toast.success(`${result.alias} already routes to ${result.upstream}.`);
+            }
+
+            await Promise.all([
+                queryClient.invalidateQueries({
+                    queryKey: ['nulaunchpad', 'litellm-model-map', serviceId],
+                }),
+                queryClient.invalidateQueries({
+                    queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
+                }),
+            ]);
+        },
+        onError: (error) => {
+            setRouteError(apiErrorMessage(error, httpErrorToHuman(error)));
+        },
+    });
+    const smoke = useMutation({
+        mutationFn: ({ model, alias }: { model: string; alias: string | null }) =>
+            smokeAdminLmStudioModel(serviceId, model, alias),
+        onMutate: ({ model }) => {
+            setSmokeResults((current) => withoutKey(current, model));
+            setSmokeErrors((current) => withoutKey(current, model));
+        },
+        onSuccess: (result, { model }) => {
+            setSmokeResults((current) => ({ ...current, [model]: result }));
+        },
+        onError: (error, { model }) => {
+            setSmokeErrors((current) => ({
+                ...current,
+                [model]: apiErrorMessage(error, httpErrorToHuman(error)),
+            }));
+        },
+    });
     const polling = useQuery({
         queryKey: ['nulaunchpad', 'lmstudio-operation', serviceId, tracked?.id],
         queryFn: () => getAdminLmStudioOperation(serviceId, tracked!.id),
@@ -277,23 +382,61 @@ export function LmStudioModelsSection({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [polling.isError, polling.error]);
 
-    const busy = checkingLoad !== null
+    const busy = checkingModel !== null
         || load.isPending
         || unload.isPending
+        || swap.isPending
         || estimateMemory.isPending
         || tracked !== null;
-    const pendingMessage = checkingLoad
-        ? `Checking ${checkingLoad} against usable memory…`
-        : load.isPending && load.variables
-            ? `Loading ${load.variables.model}…`
-            : unload.isPending && unload.variables
-                ? `Unloading ${unload.variables}…`
-                : tracked
-                    ? `${tracked.action === 'load' ? 'Loading' : 'Unloading'} ${tracked.model}…`
-                    : null;
+    const pendingMessage = (() => {
+        if (checkingModel) {
+            return `Checking ${checkingModel} against usable memory…`;
+        }
+        if (load.isPending && load.variables) {
+            return `Loading ${load.variables.model}…`;
+        }
+        if (unload.isPending && unload.variables) {
+            return `Unloading ${unload.variables}…`;
+        }
+        if (swap.isPending && swap.variables) {
+            return `Swapping ${swap.variables.model} in…`;
+        }
+        if (tracked) {
+            return tracked.action === 'swap'
+                ? `Swapping ${tracked.model} in…`
+                : `${tracked.action === 'load' ? 'Loading' : 'Unloading'} ${tracked.model}…`;
+        }
+
+        return null;
+    })();
     const inventoryModels = inventoryQuery.data?.models ?? [];
     const agentLoadTimeoutMs = inventoryQuery.data?.load_timeout_ms ?? null;
     const modelMapEntries = modelMapQuery.data?.models ?? [];
+    const routeAliasValue = routeAlias.trim();
+    const routeAliasValid = routeAliasValue.length <= 120
+        && /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(routeAliasValue);
+    const routeAliasExists = routeAliasValue !== ''
+        && modelMapEntries.some((entry) => entry.alias === routeAliasValue);
+    const openRoute = (model: LmStudioModel) => {
+        setRouteTarget(model);
+        setRouteAlias(modelAliasFromModelId(model.id));
+        setRouteError(null);
+    };
+    const closeRoute = () => {
+        if (route.isPending) {
+            return;
+        }
+
+        setRouteTarget(null);
+        setRouteError(null);
+    };
+    const confirmRoute = () => {
+        if (!routeTarget || !routeAliasValid) {
+            return;
+        }
+
+        route.mutate({ alias: routeAliasValue, model: routeTarget.id });
+    };
     const inventoryNote = inventoryQuery.isPending
         ? 'Reading LM Studio models…'
         : inventoryQuery.isError || !inventoryQuery.data
@@ -316,6 +459,37 @@ export function LmStudioModelsSection({
             ? 'The LiteLLM alias-to-upstream map could not be read, so routing coverage is unavailable.'
             : modelMapQuery.data.message;
     const hasRoutingData = inventoryModels.length > 0 || modelMapEntries.length > 0;
+    const loadedModels = inventoryModels.filter((model) => model.state.toLowerCase() === 'loaded');
+    const swapSource = loadedModels.length === 1 ? loadedModels[0] : null;
+    const maximumUsableBytes = memory?.total_bytes != null
+        ? Math.max(0, memory.total_bytes - reserveBytes)
+        : null;
+    const swapCeilingBytes = usableBytes === null
+        ? null
+        : Math.min(
+            maximumUsableBytes ?? Number.MAX_SAFE_INTEGER,
+            usableBytes + (swapSource?.size_bytes ?? 0)
+        );
+    const ensureEstimate = async (
+        model: LmStudioModel,
+        contextLength: number | null
+    ): Promise<LmStudioEstimate | null> => {
+        const cached = estimates[model.id] ?? null;
+        if (cached) {
+            return cached;
+        }
+
+        setCheckingModel(model.id);
+        try {
+            const response = await estimateMemory.mutateAsync({ model: model.id, contextLength });
+
+            return response.estimate;
+        } catch {
+            return null;
+        } finally {
+            setCheckingModel(null);
+        }
+    };
     const startLoad = async (model: LmStudioModel, fileSizeOverride: boolean) => {
         const request = loadPayload(model, fileSizeOverride);
         if (agentLoadTimeoutMs === null) {
@@ -326,26 +500,11 @@ export function LmStudioModelsSection({
         setFitConflict(null);
         setConflict(null);
 
-        let estimate: LmStudioEstimate | null = estimates[model.id] ?? null;
-        if (!estimate) {
-            setCheckingLoad(model.id);
-            try {
-                const response = await estimateMemory.mutateAsync({
-                    model: model.id,
-                    contextLength: request.options.contextLength ?? null,
-                });
-                estimate = response.estimate;
-            } catch {
-                // A missing CLI or estimate endpoint must not block a load;
-                // the file-size check and LM Studio still guard the request.
-                estimate = null;
-            } finally {
-                setCheckingLoad(null);
-            }
-        }
+        const estimate = await ensureEstimate(model, request.options.contextLength ?? null);
 
         if (estimate && usableBytes !== null && estimate.total_memory_bytes > usableBytes) {
             setFitConflict({
+                kind: 'load',
                 request,
                 message: estimateConflictMessage(estimate, usableBytes, reserveBytes),
             });
@@ -358,6 +517,46 @@ export function LmStudioModelsSection({
         // The LM Studio estimate supersedes the older file-size check. Passing
         // the override keeps that heuristic from rejecting a load it approved.
         load.mutate({ ...request, override: estimateFits });
+    };
+    const startSwap = async (model: LmStudioModel, source: LmStudioModel) => {
+        const options = loadPayload(model, false).options;
+        const request: SwapRequest = { model: model.id, instanceId: source.id, options };
+        setFitConflict(null);
+        setConflict(null);
+
+        const estimate = await ensureEstimate(model, options.contextLength ?? null);
+        if (!estimate) {
+            setFitConflict({
+                kind: 'swap',
+                request,
+                message: `LM Studio could not estimate ${model.id} for this context. Swap anyway to unload ${source.id} first and try loading the target.`,
+            });
+            return;
+        }
+
+        if (swapCeilingBytes !== null && estimate.total_memory_bytes > swapCeilingBytes) {
+            setFitConflict({
+                kind: 'swap',
+                request,
+                message: swapCeilingConflictMessage(estimate, swapCeilingBytes, reserveBytes),
+            });
+            return;
+        }
+
+        swap.mutate(request);
+    };
+    const resolveFitConflict = () => {
+        if (!fitConflict) {
+            return;
+        }
+
+        const conflict = fitConflict;
+        setFitConflict(null);
+        if (conflict.kind === 'swap') {
+            swap.mutate(conflict.request);
+        } else {
+            load.mutate({ ...conflict.request, override: true });
+        }
     };
 
     return (
@@ -386,7 +585,7 @@ export function LmStudioModelsSection({
                             <span className="nlp:ml-auto nlp:text-xs nlp:text-muted-foreground">
                                 {usableBytes === null
                                     ? 'Usable memory is unavailable, so fit checks are disabled.'
-                                    : `${reserveBytes > 0 ? `${formatBytes(reserveBytes)} reserved` : 'No reserve'} · ${formatBytes(usableBytes)} usable for a load. Loads are checked against this reading.`}
+                                    : `${reserveBytes > 0 ? `${formatBytes(reserveBytes)} reserved` : 'No reserve'} · ${formatBytes(usableBytes)} usable for a load. Loads are checked against this reading; swaps can use the host maximum after the reserve.`}
                             </span>
                         </>
                     ) : metricsQuery.isPending ? (
@@ -401,7 +600,8 @@ export function LmStudioModelsSection({
                 <p className="nlp:mt-2 nlp:text-xs nlp:text-muted-foreground">
                     The badge compares the model file size with usable memory and ignores the KV cache.
                     With the host agent, clicking Load runs LM Studio&apos;s own estimate for the drafted
-                    context; an estimate above usable memory asks for Load anyway.
+                    context; an estimate above usable memory asks for Load anyway. Swap estimates the
+                    target, unloads the current model first, then loads it as one tracked operation.
                 </p>
                 {fitConflict ? (
                     <div
@@ -417,13 +617,9 @@ export function LmStudioModelsSection({
                             size="xsmall"
                             type="button"
                             disabled={busy}
-                            onClick={() => {
-                                const request = { ...fitConflict.request, override: true };
-                                setFitConflict(null);
-                                load.mutate(request);
-                            }}
+                            onClick={resolveFitConflict}
                         >
-                            Load anyway
+                            {fitConflict.kind === 'swap' ? 'Swap anyway' : 'Load anyway'}
                         </Button>
                     </div>
                 ) : null}
@@ -478,6 +674,8 @@ export function LmStudioModelsSection({
                                         || (tracked?.action === 'load' && tracked.model === model.id);
                                     const isRowUnloading = (unload.isPending && unload.variables === model.id)
                                         || (tracked?.action === 'unload' && tracked.model === model.id);
+                                    const isRowSwapping = (swap.isPending && swap.variables?.model === model.id)
+                                        || (tracked?.action === 'swap' && tracked.model === model.id);
                                     const sizeBytes = typeof model.size_bytes === 'number' && model.size_bytes > 0
                                         ? model.size_bytes
                                         : null;
@@ -492,7 +690,14 @@ export function LmStudioModelsSection({
                                         : sizeBytes <= usableBytes;
                                     const overrideFit = fits === false;
                                     const directOverride = agentLoadTimeoutMs === null && overrideFit;
-                                    const isRowChecking = checkingLoad === model.id;
+                                    const isRowChecking = checkingModel === model.id;
+                                    const smokeAlias = routingCoverage?.routed
+                                        .find((entry) => entry.model.id === model.id)
+                                        ?.aliases[0] ?? null;
+                                    const smokeResult = smokeResults[model.id] ?? null;
+                                    const smokeError = smokeErrors[model.id] ?? null;
+                                    const isRowSmoking = smoke.isPending
+                                        && smoke.variables?.model === model.id;
 
                                     return (
                                         <tr key={model.id}>
@@ -549,6 +754,11 @@ export function LmStudioModelsSection({
                                                                 ? ` · ${estimateData.confidence} confidence`
                                                                 : null}
                                                         </div>
+                                                        {swapSource !== null && swapCeilingBytes !== null ? (
+                                                            <div className="nlp:mt-1 nlp:text-xs">
+                                                                {`Swap can unload ${swapSource.id} first; up to ${formatBytes(swapCeilingBytes)} is usable after the reserve.`}
+                                                            </div>
+                                                        ) : null}
                                                         {estimateData.context_length ? (
                                                             <div className="nlp:mt-1 nlp:text-xs">
                                                                 at {formatTokens(estimateData.context_length)} context
@@ -571,20 +781,49 @@ export function LmStudioModelsSection({
                                                         {estimateError}
                                                     </p>
                                                 ) : null}
+                                                {isRowSmoking ? (
+                                                    <p role="status" aria-live="polite" className="nlp:mt-2 nlp:text-xs nlp:text-muted-foreground">
+                                                        Testing {model.id} through {smokeAlias
+                                                            ? `LiteLLM alias ${smokeAlias}`
+                                                            : 'LM Studio directly'}…
+                                                    </p>
+                                                ) : null}
+                                                {smokeError ? (
+                                                    <p role="alert" className="nlp:mt-2 nlp:text-xs nlp:text-destructive">
+                                                        Smoke test failed: {smokeError}
+                                                    </p>
+                                                ) : null}
+                                                {smokeResult ? <SmokeResult result={smokeResult} /> : null}
                                             </td>
                                             <td className="nlp:px-3 nlp:py-2 nlp:text-right nlp:align-top">
                                                 {loaded ? (
-                                                    <Button
-                                                        isSecondary
-                                                        size="xsmall"
-                                                        type="button"
-                                                        aria-label={`Unload ${model.id}`}
-                                                        aria-busy={isRowUnloading || undefined}
-                                                        disabled={busy}
-                                                        onClick={() => unload.mutate(model.id)}
-                                                    >
-                                                        {isRowUnloading ? 'Unloading…' : 'Unload'}
-                                                    </Button>
+                                                    <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:justify-end nlp:gap-2">
+                                                        <Button
+                                                            isSecondary
+                                                            size="xsmall"
+                                                            type="button"
+                                                            aria-label={`Smoke test ${model.id}`}
+                                                            aria-busy={isRowSmoking || undefined}
+                                                            disabled={smoke.isPending || isRowUnloading}
+                                                            onClick={() => smoke.mutate({
+                                                                model: model.id,
+                                                                alias: smokeAlias,
+                                                            })}
+                                                        >
+                                                            {isRowSmoking ? 'Testing…' : 'Smoke test'}
+                                                        </Button>
+                                                        <Button
+                                                            isSecondary
+                                                            size="xsmall"
+                                                            type="button"
+                                                            aria-label={`Unload ${model.id}`}
+                                                            aria-busy={isRowUnloading || undefined}
+                                                            disabled={busy}
+                                                            onClick={() => unload.mutate(model.id)}
+                                                        >
+                                                            {isRowUnloading ? 'Unloading…' : 'Unload'}
+                                                        </Button>
+                                                    </div>
                                                 ) : (
                                                     <div className="nlp:flex nlp:flex-col nlp:items-end nlp:gap-2">
                                                         <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
@@ -660,6 +899,19 @@ export function LmStudioModelsSection({
                                                                     {isRowEstimating ? 'Estimating…' : 'Estimate'}
                                                                 </Button>
                                                             ) : null}
+                                                            {agentLoadTimeoutMs !== null && swapSource !== null ? (
+                                                                <Button
+                                                                    isSecondary
+                                                                    size="xsmall"
+                                                                    type="button"
+                                                                    aria-label={`Swap in ${model.id} for ${swapSource.id}`}
+                                                                    aria-busy={isRowSwapping || undefined}
+                                                                    disabled={busy}
+                                                                    onClick={() => { void startSwap(model, swapSource); }}
+                                                                >
+                                                                    {isRowSwapping ? 'Swapping…' : 'Swap'}
+                                                                </Button>
+                                                            ) : null}
                                                             <Button
                                                                 size="xsmall"
                                                                 type="button"
@@ -690,12 +942,92 @@ export function LmStudioModelsSection({
                 )}
             </ServiceSection>
             {routingCoverage && hasRoutingData ? (
-                <RoutingCoverageSection coverage={routingCoverage} />
+                <RoutingCoverageSection
+                    coverage={routingCoverage}
+                    onRoute={openRoute}
+                    routePending={route.isPending}
+                />
             ) : routingNote ? (
                 <p role="status" className="nlp:text-sm nlp:text-muted-foreground">
                     {routingNote}
                 </p>
             ) : null}
+            <Dialog
+                open={routeTarget !== null}
+                onClose={closeRoute}
+                title={routeAliasExists ? 'Fix LiteLLM alias' : 'Create LiteLLM alias'}
+                description={routeTarget
+                    ? `Point a LiteLLM model alias at ${routeTarget.id}.`
+                    : undefined}
+            >
+                <div className="nlp:grid nlp:gap-4">
+                    {routeError && (
+                        <Alert type="danger" title="Alias update failed">
+                            {routeError}
+                        </Alert>
+                    )}
+                    {routeTarget && (
+                        <>
+                            <div className="nlp:grid nlp:gap-1.5">
+                                <label htmlFor="nlp-model-alias" className="nlp:text-sm nlp:font-medium">
+                                    Model alias
+                                </label>
+                                <Input
+                                    id="nlp-model-alias"
+                                    value={routeAlias}
+                                    maxLength={120}
+                                    disabled={route.isPending}
+                                    onChange={(event) => {
+                                        setRouteAlias(event.target.value);
+                                        setRouteError(null);
+                                    }}
+                                />
+                                <p className="nlp:text-xs nlp:text-muted-foreground">
+                                    Prefilled from the downloaded model ID. This is the name clients
+                                    send to LiteLLM; edit it if you want a shorter alias.
+                                </p>
+                            </div>
+                            <div className="nlp:rounded-lg nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-3 nlp:text-sm">
+                                <div className="nlp:text-xs nlp:font-medium nlp:uppercase nlp:tracking-wide nlp:text-muted-foreground">
+                                    Upstream
+                                </div>
+                                <code className="nlp:mt-1 nlp:block nlp:break-all nlp:text-xs">
+                                    {`openai/${routeTarget.id}`}
+                                </code>
+                                <p className="nlp:mt-2 nlp:text-xs nlp:text-muted-foreground">
+                                    {routeAliasExists
+                                        ? `LiteLLM already has ${routeAliasValue}. Its single deployment will be pointed at this model.`
+                                        : 'NuLaunchpad will add a new LiteLLM model route using the API base already used by the local routes.'}
+                                </p>
+                            </div>
+                            {!routeAliasValid && (
+                                <p role="alert" className="nlp:text-sm nlp:text-destructive">
+                                    Start with a letter or number and use only letters, numbers, dots,
+                                    colons, slashes, hyphens, or underscores.
+                                </p>
+                            )}
+                        </>
+                    )}
+                </div>
+                <Dialog.Footer>
+                    <Button
+                        isSecondary
+                        type="button"
+                        disabled={route.isPending}
+                        onClick={closeRoute}
+                    >
+                        Cancel
+                    </Button>
+                    <Button
+                        type="button"
+                        isLoading={route.isPending}
+                        disabled={route.isPending || !routeAliasValid}
+                        onClick={confirmRoute}
+                    >
+                        {routeAliasExists ? 'Fix alias' : 'Create alias'}
+                    </Button>
+                </Dialog.Footer>
+            </Dialog>
         </>
     );
 }
@@ -728,6 +1060,21 @@ function estimateConflictMessage(
     return `LM Studio estimates ${formatBytes(estimate.total_memory_bytes)}${context}, but only ${formatBytes(usableBytes)} is usable${reserve}. Load it anyway to override the fit check, or unload a model or free memory.`;
 }
 
+function swapCeilingConflictMessage(
+    estimate: LmStudioEstimate,
+    ceilingBytes: number,
+    reserveBytes: number
+): string {
+    const context = estimate.context_length
+        ? ` at ${formatTokens(estimate.context_length)} context`
+        : '';
+    const reserve = reserveBytes > 0
+        ? ` after the ${formatBytes(reserveBytes)} memory reserve`
+        : '';
+
+    return `LM Studio estimates ${formatBytes(estimate.total_memory_bytes)}${context}, but unloading the current model would leave at most ${formatBytes(ceilingBytes)} usable${reserve}. Swap anyway to try, or reduce the context or free memory.`;
+}
+
 function estimateFitLabel(estimate: LmStudioEstimate, usableBytes: number | null): string {
     if (usableBytes === null) {
         return 'usable memory unavailable';
@@ -736,6 +1083,44 @@ function estimateFitLabel(estimate: LmStudioEstimate, usableBytes: number | null
     return estimate.total_memory_bytes <= usableBytes
         ? `fits in ${formatBytes(usableBytes)} usable`
         : `won't fit in ${formatBytes(usableBytes)} usable`;
+}
+
+function SmokeResult({ result }: { result: LmStudioSmokeResult }) {
+    const routeLabel = result.route === 'litellm'
+        ? `LiteLLM alias ${result.alias ?? 'unknown'}`
+        : 'LM Studio direct';
+
+    return (
+        <div
+            role="status"
+            className="nlp:mt-2 nlp:rounded-md nlp:border nlp:border-border nlp:bg-sunken/40 nlp:p-2"
+        >
+            <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-x-2 nlp:gap-y-1">
+                <Badge tone={result.ok ? 'success' : 'danger'} variant="soft">
+                    {result.ok ? 'Smoke test passed' : 'Smoke test failed'}
+                </Badge>
+                <span className="nlp:text-xs">{routeLabel}</span>
+                <span className="nlp:text-xs nlp:text-muted-foreground">
+                    {result.latency_ms === null ? 'Latency unavailable' : `${result.latency_ms} ms`}
+                </span>
+                {result.http_status !== null ? (
+                    <span className="nlp:text-xs nlp:text-muted-foreground">
+                        HTTP {result.http_status}
+                    </span>
+                ) : null}
+            </div>
+            {result.response ? (
+                <p className="nlp:mt-1 nlp:break-words nlp:text-xs">
+                    <span className="nlp:font-medium">Reply:</span> {result.response}
+                </p>
+            ) : null}
+            {result.error ? (
+                <p className="nlp:mt-1 nlp:break-words nlp:text-xs nlp:text-destructive">
+                    {result.error}
+                </p>
+            ) : null}
+        </div>
+    );
 }
 
 function contextLabel(model: LmStudioModel): string | null {
@@ -775,12 +1160,21 @@ function formatTimeout(ms: number): string {
     return `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
 }
 
-function RoutingCoverageSection({ coverage }: { coverage: LmStudioRoutingCoverage }) {
+function RoutingCoverageSection({
+    coverage,
+    onRoute,
+    routePending,
+}: {
+    coverage: LmStudioRoutingCoverage;
+    onRoute: (model: LmStudioModel) => void;
+    routePending: boolean;
+}) {
     return (
         <ServiceSection title="Routing coverage">
             <p className="nlp:text-sm nlp:text-muted-foreground">
                 Downloaded LM Studio models compared with LiteLLM&apos;s alias-to-upstream map.
                 Provider prefixes such as <code>openai/</code> are ignored when matching.
+                Use <strong>Route</strong> to create or repair a LiteLLM alias for an unrouted model.
             </p>
             <div className="nlp:mt-4 nlp:grid nlp:min-w-0 nlp:gap-2">
                 <RoutingCoverageGroup
@@ -812,12 +1206,22 @@ function RoutingCoverageSection({ coverage }: { coverage: LmStudioRoutingCoverag
                     empty="Every downloaded model has a LiteLLM route."
                 >
                     {coverage.unrouted.map((model) => (
-                        <code
+                        <div
                             key={model.id}
-                            className="nlp:min-w-0 nlp:break-all nlp:text-xs"
+                            className="nlp:flex nlp:min-w-0 nlp:max-w-full nlp:flex-wrap nlp:items-center nlp:justify-between nlp:gap-2"
                         >
-                            {model.id}
-                        </code>
+                            <code className="nlp:min-w-0 nlp:break-all nlp:text-xs">{model.id}</code>
+                            <Button
+                                isSecondary
+                                size="xsmall"
+                                type="button"
+                                aria-label={`Add LiteLLM route for ${model.id}`}
+                                disabled={routePending}
+                                onClick={() => onRoute(model)}
+                            >
+                                Route
+                            </Button>
+                        </div>
                     ))}
                 </RoutingCoverageGroup>
                 <RoutingCoverageGroup

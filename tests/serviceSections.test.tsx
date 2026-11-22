@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { toast } from '@pterodactyl/sdk';
 import type { ReactElement } from 'react';
 import { AccessKeysSection } from '../src/client/components/AccessKeysSection';
 import { ComfyUiAccessKeysSection } from '../src/client/components/ComfyUiAccessKeysSection';
@@ -201,6 +202,10 @@ beforeEach(() => {
                 utilization_percent: 18,
                 memory_used_bytes: 1073741824,
             },
+        },
+        model_load: {
+            memory_reserve_bytes: 2147483648,
+            usable_memory_bytes: 32212254720,
         },
     });
     vi.mocked(createAdminLiteLlmKey).mockResolvedValue({
@@ -527,7 +532,7 @@ describe('service page sections', () => {
         await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
 
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm');
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false);
         });
         await waitFor(() => {
             expect(getAdminLmStudioModels).toHaveBeenCalledTimes(2);
@@ -617,17 +622,52 @@ describe('service page sections', () => {
         expect(screen.getByText('Not loaded')).toBeInTheDocument();
     });
 
-    it('polls the agent operation until the model load finishes', async () => {
+    it('uses the configured reserve and offers an explicit load override', async () => {
         const user = userEvent.setup();
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
             message: null,
-            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: 42949672960 }],
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: 33285996544 }],
         });
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
 
-        expect(await screen.findByText("Won't fit in available memory")).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Load local-llm' })).toBeDisabled();
+        expect(await screen.findByText("Won't fit in 30.0 GiB usable")).toBeInTheDocument();
+        expect(within(screen.getByRole('table')).getByText(/2\.00 GiB reserve/)).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Load local-llm anyway' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true);
+        });
+    });
+
+    it('offers an override when the server rejects a stale fit estimate', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null }],
+        });
+        vi.mocked(loadAdminLmStudioModel).mockRejectedValue({
+            response: {
+                data: {
+                    error: {
+                        code: 'insufficient_memory',
+                        message: 'That model needs 31.0 GiB, but only 30.0 GiB is usable after the 2.0 GiB memory reserve (32.0 GiB available on the host).',
+                    },
+                },
+            },
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+        expect(await screen.findByText('Memory check')).toBeInTheDocument();
+        expect(screen.getByText(/only 30\.0 GiB is usable/)).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Load anyway' }));
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true);
+        });
     });
 
     it('polls the agent operation until the model load finishes', async () => {
@@ -668,7 +708,49 @@ describe('service page sections', () => {
         expect(await screen.findByText('Available memory')).toBeInTheDocument();
         expect(await screen.findByText('32.0 GiB')).toBeInTheDocument();
         expect(screen.getByText(/of 64.0 GiB/)).toBeInTheDocument();
+        expect(screen.getByText(/2\.00 GiB reserved/)).toBeInTheDocument();
+        expect(screen.getByText(/30\.0 GiB usable for a load/)).toBeInTheDocument();
         expect(screen.getByText(/Loads are checked against this reading/)).toBeInTheDocument();
+    });
+
+    it('shows the host agent effective load timeout from the inventory', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [],
+            load_timeout_ms: 180000,
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText(/Effective agent load timeout: 3 minutes/)).toBeInTheDocument();
+    });
+
+    it('uses an unload-specific message when the operation times out without one', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'loaded', quantization: 'Q4', size_bytes: null }],
+        });
+        vi.mocked(unloadAdminLmStudioModel).mockResolvedValue({
+            operation: operation('unload', 'running'),
+            result: null,
+        });
+        vi.mocked(getAdminLmStudioOperation).mockResolvedValue({
+            ...operation('unload'),
+            state: 'failed' as const,
+            error_code: 'upstream_timeout',
+            message: null,
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} pollIntervalMs={10} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Unload local-llm' }));
+
+        await waitFor(() => {
+            expect(toast.error).toHaveBeenCalledWith(
+                'LM Studio did not answer before the unload timeout. The model may still be loaded.'
+            );
+        });
     });
 
     it('unloads a loaded model from the inventory table', async () => {

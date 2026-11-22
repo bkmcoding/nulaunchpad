@@ -52,6 +52,27 @@ func TestLoadReportsALoadTimeoutInsteadOfAnUnreachableServer(t *testing.T) {
 	}
 }
 
+func TestUnloadReportsAnUnloadTimeoutInsteadOfALoadMessage(t *testing.T) {
+	release := make(chan struct{})
+	target := controlTarget(t, func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	defer close(release)
+	target.LoadTimeoutMS = 500
+
+	_, message := NewSource().Unload(context.Background(), target, "local-llm")
+
+	if message != UnloadTimeoutMessage {
+		t.Fatalf("message = %q, want the unload timeout message", message)
+	}
+	if message == LoadTimeoutMessage {
+		t.Fatal("unload timeout reused the load timeout message")
+	}
+}
+
 func TestLoadStillReportsAnUnreachableServer(t *testing.T) {
 	target := config.ModelsConfig{
 		URL:           "http://127.0.0.1:1/api/v0/models",

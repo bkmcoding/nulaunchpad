@@ -2,55 +2,6 @@
 
 declare(strict_types=1);
 
-namespace Illuminate\Http {
-    final class Request
-    {
-        public function __construct(private readonly ?object $user = null)
-        {
-        }
-
-        public function user(): ?object
-        {
-            return $this->user;
-        }
-    }
-
-    final class JsonResponse
-    {
-        /**
-         * @param array<string, mixed> $data
-         * @param array<string, string> $headers
-         */
-        public function __construct(
-            private readonly array $data,
-            private readonly int $status = 200,
-            private readonly array $headers = [],
-        ) {
-        }
-
-        /**
-         * @return array<string, mixed>
-         */
-        public function getData(bool $assoc = false): array
-        {
-            return $this->data;
-        }
-
-        public function getStatusCode(): int
-        {
-            return $this->status;
-        }
-
-        /**
-         * @return array<string, string>
-         */
-        public function getHeaders(): array
-        {
-            return $this->headers;
-        }
-    }
-}
-
 namespace Pterodactyl\Services\Extensions {
     final class ExtensionSettingsRegistry
     {
@@ -90,7 +41,6 @@ namespace {
     use NuLaunchpad\Services\Agent\AgentException;
     use NuLaunchpad\Services\Agent\CurlAgentTransport;
     use NuLaunchpad\Services\Agent\HostAgentClient;
-    use NuLaunchpad\Services\Agent\HostAgentConfig;
     use NuLaunchpad\Services\LiteLlm\CurlLiteLlmTransport;
     use NuLaunchpad\Services\LiteLlm\LmStudioModelService;
     use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
@@ -163,11 +113,10 @@ namespace {
     function metricsClient(ExtensionSettingsRegistry $settings): HostAgentClient
     {
         $controller = new AgentMetricsController();
-        $config = HostAgentConfig::fromSettings($settings);
-        $method = new ReflectionMethod($controller, 'client');
+        $method = new ReflectionMethod($controller, 'connect');
         $method->setAccessible(true);
 
-        $client = $method->invoke($controller, $config);
+        $client = $method->invoke($controller, $settings);
 
         if (! $client instanceof HostAgentClient) {
             throw new RuntimeException('host metrics did not build a host agent client');
@@ -355,24 +304,6 @@ CONF);
         $metrics = $client->hostMetrics();
 
         assertSame(34359738368, $metrics['metrics']['memory']['available_bytes'] ?? null);
-    });
-
-    test('host metrics endpoint returns the configured memory reserve and usable bytes', function () use ($baseUrl, $certFile, $pin): void {
-        $settings = configureAgent($baseUrl, $certFile, $pin);
-        // A non-default reserve proves the endpoint reads the setting.
-        ExtensionSettingsRegistry::$settings['agent_model_memory_reserve_mb'] = 4096;
-
-        $response = (new AgentMetricsController())(
-            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
-            $settings,
-        );
-        $data = $response->getData(true);
-
-        assertSame(200, $response->getStatusCode());
-        assertSame(34359738368, $data['metrics']['memory']['available_bytes'] ?? null);
-        assertSame(4294967296, $data['model_load']['memory_reserve_bytes'] ?? null);
-        assertSame(30064771072, $data['model_load']['usable_memory_bytes'] ?? null);
-        assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
     });
 
     test('curl accepts the configured self-signed CA and pin for model inventory', function () use ($baseUrl, $certFile, $pin): void {

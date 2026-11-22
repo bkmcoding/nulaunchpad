@@ -24,13 +24,22 @@ namespace Illuminate\Support\Facades {
 namespace Illuminate\Http {
     final class Request
     {
-        public function __construct(private readonly ?object $user)
-        {
+        /** @param array<string, mixed> $validated */
+        public function __construct(
+            private readonly ?object $user,
+            private readonly array $validated = [],
+        ) {
         }
 
         public function user(): ?object
         {
             return $this->user;
+        }
+
+        /** @param array<string, mixed> $rules */
+        public function validate(array $rules): array
+        {
+            return $this->validated;
         }
     }
 
@@ -110,6 +119,12 @@ namespace {
     require __DIR__.'/../../src/Services/Agent/AgentException.php';
     require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
     require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
+    require __DIR__.'/../../src/Services/Agent/AgentResponse.php';
+    require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
+    require __DIR__.'/../../src/Services/Agent/HostAgentSigner.php';
+    require __DIR__.'/../../src/Services/Agent/HostAgentConfig.php';
+    require __DIR__.'/../../src/Services/Agent/CurlAgentTransport.php';
+    require __DIR__.'/../../src/Services/Agent/HostAgentClient.php';
     require __DIR__.'/../../src/Services/LiteLlm/HttpUrl.php';
     require __DIR__.'/../../src/Services/LiteLlm/LmStudioModelService.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyException.php';
@@ -118,9 +133,13 @@ namespace {
     require __DIR__.'/../../src/Http/Controllers/Admin/LiteLlmController.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LiteLlmModelMapController.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LmStudioModelsController.php';
+    require __DIR__.'/../../src/Http/Controllers/Admin/LmStudioModelControlController.php';
+    require __DIR__.'/../../src/Http/Controllers/Admin/AgentMetricsController.php';
 
+    use NuLaunchpad\Http\Controllers\Admin\AgentMetricsController;
     use NuLaunchpad\Http\Controllers\Admin\LiteLlmController;
     use NuLaunchpad\Http\Controllers\Admin\LiteLlmModelMapController;
+    use NuLaunchpad\Http\Controllers\Admin\LmStudioModelControlController;
     use NuLaunchpad\Http\Controllers\Admin\LmStudioModelsController;
     use NuLaunchpad\Models\LaunchpadService;
     use NuLaunchpad\Services\Agent\AgentException;
@@ -259,8 +278,12 @@ namespace {
 
         public ?AgentException $metricsError = null;
 
+        public int $metricsCalls = 0;
+
         public function hostMetrics(): array
         {
+            $this->metricsCalls++;
+
             if ($this->metricsError !== null) {
                 throw $this->metricsError;
             }
@@ -419,6 +442,75 @@ namespace {
         }
 
         return (int) substr($name, $separator + 1);
+    }
+
+    /**
+     * Run a disposable PHP built-in server for a router script and pass its
+     * base URL to the assertion. The server and temporary files are removed
+     * afterwards.
+     *
+     * @param callable(string): void $assertion
+     */
+    function withTemporaryServer(string $routerSource, callable $assertion): void
+    {
+        $port = freeTcpPort();
+        $dir = sys_get_temp_dir().'/nlp-litellm-'.bin2hex(random_bytes(4));
+        if (! mkdir($dir)) {
+            throw new RuntimeException('could not create the temporary server directory');
+        }
+
+        $router = $dir.'/router.php';
+        if (file_put_contents($router, $routerSource) === false) {
+            @rmdir($dir);
+            throw new RuntimeException('could not write the temporary server router');
+        }
+
+        $process = proc_open(
+            [PHP_BINARY, '-S', '127.0.0.1:'.$port, $router],
+            [
+                0 => ['pipe', 'r'],
+                1 => ['file', $dir.'/server.out', 'a'],
+                2 => ['file', $dir.'/server.err', 'a'],
+            ],
+            $pipes,
+            $dir,
+        );
+
+        if (! is_resource($process)) {
+            @unlink($router);
+            @rmdir($dir);
+            throw new RuntimeException('could not start the temporary test server');
+        }
+
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+
+        try {
+            $ready = false;
+            for ($attempt = 0; $attempt < 50; $attempt++) {
+                $socket = @fsockopen('127.0.0.1', $port, $errno, $error, 0.1);
+                if ($socket !== false) {
+                    fclose($socket);
+                    $ready = true;
+                    break;
+                }
+                usleep(50_000);
+            }
+
+            if (! $ready) {
+                throw new RuntimeException('temporary test server did not start');
+            }
+
+            $assertion('http://127.0.0.1:'.$port);
+        } finally {
+            proc_terminate($process);
+            proc_close($process);
+            @unlink($router);
+            @unlink($dir.'/server.out');
+            @unlink($dir.'/server.err');
+            @rmdir($dir);
+        }
     }
 
     function createKey(
@@ -874,6 +966,29 @@ PHP);
         }
     });
 
+    test('real curl transport classifies a connected slow unload as timeout', function (): void {
+        $router = <<<'PHP'
+<?php
+if (($_SERVER['REQUEST_URI'] ?? '') === '/api/v1/models/unload'
+    && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    sleep(2);
+    header('Content-Type: application/json');
+    echo json_encode(['instance_id' => 'local-llm', 'status' => 'unloaded']);
+    return;
+}
+http_response_code(404);
+PHP;
+
+        withTemporaryServer($router, function (string $base): void {
+            $client = new \NuLaunchpad\Services\LiteLlm\CurlLiteLlmTransport();
+            $response = $client->unloadModel($base, 'local-llm', 300);
+
+            assertSame('timeout', $response->error);
+            assertSame(0, $response->status);
+            assertTrue($response->latencyMs >= 250, 'a connected unload must wait for its timeout');
+        });
+    });
+
     test('key creation sends a scoped payload and returns the secret once', function (): void {
         resetState();
         $transport = new FakeLiteLlmTransport();
@@ -1041,6 +1156,7 @@ PHP);
         $agent = new FakeAgentInventoryClient();
         $agent->modelsPayload = [
             'message' => null,
+            'load_timeout_ms' => 180000,
             'models' => [
                 ['id' => 'google/gemma-4-e4b', 'type' => 'vlm', 'state' => 'not-loaded', 'quantization' => '8bit'],
                 ['id' => 'text-embedding-nomic-embed-text-v1.5', 'type' => 'embeddings', 'state' => 'loaded', 'quantization' => 'Q4_K_M'],
@@ -1052,6 +1168,7 @@ PHP);
         assertSame(null, $inventory['message']);
         assertSame('google/gemma-4-e4b', $inventory['models'][0]['id']);
         assertSame('loaded', $inventory['models'][1]['state']);
+        assertSame(180000, $inventory['load_timeout_ms']);
         assertSame(['lmstudio'], $agent->modelCalls);
         assertSame(1, $agent->hostCalls);
         assertSame([], $http->inventoryCalls);
@@ -1193,6 +1310,108 @@ PHP);
         ));
     });
 
+    test('LM Studio applies the configured reserve to the fit estimate', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+            'agent_model_memory_reserve_mb' => 4096,
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 13958643712,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 17179869184]]];
+
+        $conflict = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->memoryConflict(
+            settings(),
+            'local-llm',
+        );
+
+        assertTrue(is_string($conflict), 'expected a reserve-aware insufficient-memory message');
+        assertTrue(str_contains($conflict, '4.0 GiB memory reserve'), 'message should name the reserve');
+        assertTrue(str_contains($conflict, '12.0 GiB is usable'), 'message should name usable memory');
+    });
+
+    test('LM Studio allows an explicit override of the memory fit check', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 32212254720,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 10737418240]]];
+
+        $service = new LmStudioModelService(new FakeLiteLlmTransport(), $agent);
+
+        assertSame(null, $service->memoryConflict(settings(), 'local-llm', true));
+        assertSame(0, $agent->hostCalls);
+        assertTrue(is_string($service->memoryConflict(settings(), 'local-llm')), 'the non-override check should still refuse');
+    });
+
+    test('LM Studio model load controller passes an explicit memory override', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 32212254720,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 10737418240]]];
+
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+
+        $withoutOverride = $controller->load(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['model' => 'local-llm'],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+
+        assertSame(409, $withoutOverride->getStatusCode());
+        assertSame([], $agent->controlCalls);
+
+        $withOverride = $controller->load(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['model' => 'local-llm', 'override' => true],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+
+        assertSame(202, $withOverride->getStatusCode());
+        assertSame(1, count($agent->controlCalls));
+        assertSame('local-llm', $agent->controlCalls[0]['identifier']);
+    });
+
     test('LM Studio refuses an oversized model when availability reads zero', function (): void {
         ExtensionSettingsRegistry::$settings = [
             'agent_lmstudio_service_id' => 'lmstudio',
@@ -1289,6 +1508,29 @@ PHP);
         $service->load(settings(), 'local-llm');
 
         assertSame([180000, 240000], $http->loadTimeouts);
+    });
+
+    test('LM Studio direct load and unload report distinct timeouts', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->controlResponses[] = new LiteLlmResponse(0, '', 180000, 'timeout');
+        $http->controlResponses[] = new LiteLlmResponse(0, '', 15000, 'timeout');
+
+        $service = new LmStudioModelService($http);
+        $loaded = $service->load(settings(), 'local-llm');
+        $unloaded = $service->unload(settings(), 'local-llm');
+
+        assertSame(
+            'LM Studio did not answer before the load timeout. The model may still be loading.',
+            $loaded['result']['message'],
+        );
+        assertSame(
+            'LM Studio did not answer before the unload timeout. The model may still be loaded.',
+            $unloaded['result']['message'],
+        );
     });
 
     test('LM Studio model control explains an LM Studio build without the v1 endpoints', function (): void {
@@ -1403,6 +1645,7 @@ PHP);
         $inventory = (new LmStudioModelService($transport))->inventory(settings());
 
         assertSame(null, $inventory['message']);
+        assertSame(null, $inventory['load_timeout_ms']);
         assertSame([
             [
                 'id' => 'google/gemma-4-e4b',
@@ -1511,6 +1754,111 @@ PHP);
         assertSame('google/gemma-4-e4b', $body['models'][0]['id']);
         assertSame('not-loaded', $body['models'][0]['state']);
         assertSame(1, count($transport->inventoryCalls));
+    });
+
+    test('host metrics endpoint returns the configured memory reserve and usable bytes', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            // A non-default reserve proves the endpoint reads the setting.
+            'agent_model_memory_reserve_mb' => 4096,
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->metricsPayload = [
+            'metrics' => [
+                'cpu' => ['usage_percent' => 1.0, 'load_average' => [1.0, 1.0, 1.0]],
+                'memory' => [
+                    'total_bytes' => 68719476736,
+                    'available_bytes' => 34359738368,
+                    'swap_used_bytes' => 0,
+                    'pressure' => 'normal',
+                ],
+            ],
+        ];
+
+        $response = (new AgentMetricsController($agent))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(200, $response->getStatusCode());
+        assertSame(34359738368, $body['metrics']['memory']['available_bytes'] ?? null);
+        assertSame(4294967296, $body['model_load']['memory_reserve_bytes'] ?? null);
+        assertSame(30064771072, $body['model_load']['usable_memory_bytes'] ?? null);
+        assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
+    });
+
+    test('host metrics endpoint rejects a non-root caller without probing the agent', function (): void {
+        ExtensionSettingsRegistry::$settings = [];
+        $agent = new FakeAgentInventoryClient();
+
+        $response = (new AgentMetricsController($agent))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = false; }),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(403, $response->getStatusCode());
+        assertSame('forbidden', $body['error']['code'] ?? null);
+        assertSame(0, $agent->metricsCalls);
+        assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
+    });
+
+    test('host metrics endpoint reports a disabled or unavailable agent as 503', function (): void {
+        ExtensionSettingsRegistry::$settings = [];
+
+        $disabled = new FakeAgentInventoryClient();
+        $disabled->metricsError = new AgentException('agent_disabled', 'The host agent is disabled.', 403);
+        $disabledResponse = (new AgentMetricsController($disabled))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+        $disabledBody = $disabledResponse->getData(true);
+
+        assertSame(503, $disabledResponse->getStatusCode());
+        assertSame('agent_disabled', $disabledBody['error']['code'] ?? null);
+        assertSame(
+            'The host agent is disabled. Enable it in the extension settings to read host metrics.',
+            $disabledBody['error']['message'] ?? null,
+        );
+
+        $unavailable = new FakeAgentInventoryClient();
+        $unavailable->metricsError = new AgentException('unavailable', 'The host agent is unavailable.', 503);
+        $unavailableResponse = (new AgentMetricsController($unavailable))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+
+        assertSame(503, $unavailableResponse->getStatusCode());
+        assertSame('unavailable', $unavailableResponse->getData(true)['error']['code'] ?? null);
+    });
+
+    test('host metrics endpoint reports an invalid agent payload as 502', function (): void {
+        ExtensionSettingsRegistry::$settings = [];
+        $agent = new FakeAgentInventoryClient();
+        $agent->metricsPayload = ['metrics' => 'not-an-array'];
+
+        $response = (new AgentMetricsController($agent))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(502, $response->getStatusCode());
+        assertSame('invalid_response', $body['error']['code'] ?? null);
+        assertSame('The host agent returned invalid host metrics.', $body['error']['message'] ?? null);
+    });
+
+    test('host metrics endpoint builds its own client when none is injected', function (): void {
+        ExtensionSettingsRegistry::$settings = ['agent_enabled' => false];
+
+        $response = (new AgentMetricsController())(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(503, $response->getStatusCode());
+        assertSame('agent_disabled', $body['error']['code'] ?? null);
     });
 
     if ($failures !== []) {

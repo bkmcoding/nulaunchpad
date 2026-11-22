@@ -597,6 +597,54 @@ func TestModelControlRecordsALoadTimeout(t *testing.T) {
 	}
 }
 
+func TestModelControlRecordsAnUnloadTimeout(t *testing.T) {
+	release := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer backend.Close()
+	defer close(release)
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "unload"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 500},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	unload := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/unload", "550e8400-e29b-41d4-a716-446655440021", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a21", `{"instance_id":"local-llm"}`)
+	if unload.StatusCode != http.StatusAccepted {
+		t.Fatalf("unload status = %d: %s", unload.StatusCode, readRaw(t, unload))
+	}
+	unloadID := readJSON(t, unload)["operation"].(map[string]any)["id"].(string)
+
+	terminal := waitForModelOperation(t, httpServer.URL, unloadID, 3*time.Second)
+	if terminal["state"] != "failed" {
+		t.Fatalf("unload operation = %#v", terminal)
+	}
+	if terminal["error_code"] != "upstream_timeout" {
+		t.Fatalf("error code = %#v, want upstream_timeout", terminal["error_code"])
+	}
+	if terminal["message"] != inventory.UnloadTimeoutMessage {
+		t.Fatalf("message = %#v, want the unload timeout message", terminal["message"])
+	}
+}
+
 func TestModelControlRejectsInvalidRequests(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -828,7 +876,7 @@ func TestModelsInventoryIsSignedAuditedAndAllowlisted(t *testing.T) {
 		Kind:    "http",
 		Actions: []string{"health", "models"},
 		Health:  &config.HealthConfig{URL: backend.URL, TimeoutMS: 1000},
-		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
 	}}}
 
 	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, auditor)
@@ -852,6 +900,9 @@ func TestModelsInventoryIsSignedAuditedAndAllowlisted(t *testing.T) {
 	}
 	if body["service_id"] != "lmstudio" || body["message"] != nil {
 		t.Fatalf("body = %#v", body)
+	}
+	if body["load_timeout_ms"] != float64(5000) {
+		t.Fatalf("load timeout = %#v, want 5000", body["load_timeout_ms"])
 	}
 
 	models := body["models"].([]any)

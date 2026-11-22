@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Badge, Button, Dialog, Input, httpErrorToHuman, toast } from '@pterodactyl/sdk';
 import { Info, SlidersHorizontal } from 'lucide-react';
@@ -1239,15 +1239,19 @@ function estimateFitLabel(estimate: LmStudioEstimate, usableBytes: number | null
 }
 
 function InfoHint({ label, children }: { label: string; children: ReactNode }) {
+    const tooltipId = useId();
+
     return (
         <span
             role="img"
             aria-label={label}
+            aria-describedby={tooltipId}
             tabIndex={0}
             className="nlp:group nlp:relative nlp:inline-flex nlp:cursor-help nlp:align-middle"
         >
             <Info className="nlp:size-3.5 nlp:text-muted-foreground" aria-hidden />
             <span
+                id={tooltipId}
                 role="tooltip"
                 className="nlp:pointer-events-none nlp:absolute nlp:bottom-full nlp:left-0 nlp:z-30 nlp:mb-2 nlp:hidden nlp:w-64 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-card nlp:p-2 nlp:text-xs nlp:font-normal nlp:normal-case nlp:leading-snug nlp:tracking-normal nlp:text-card-foreground nlp:shadow-lg nlp:group-hover:block nlp:group-focus:block"
             >

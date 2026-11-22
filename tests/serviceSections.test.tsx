@@ -1094,6 +1094,40 @@ describe('service page sections', () => {
         });
     });
 
+    it('associates every load-settings hint with its tooltip text', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+        await openLoadSettings(user, 'local-llm');
+
+        const expected = [
+            ['About context length', 'Tokens of conversation'],
+            ['About flash attention', 'Default lets LM Studio decide'],
+            ['About KV cache placement', 'GPU keeps the cache'],
+            ['About eval batch size', 'Prompt tokens processed'],
+            ['About expert count', 'Only for Mixture-of-Experts'],
+        ];
+        const ids = expected.map(([label, text]) => {
+            const icon = screen.getByLabelText(label);
+            const id = icon.getAttribute('aria-describedby') ?? '';
+            expect(id).not.toBe('');
+
+            const tooltip = document.getElementById(id);
+            expect(tooltip).not.toBeNull();
+            expect(tooltip).toHaveTextContent(text);
+
+            return id;
+        });
+
+        expect(new Set(ids).size).toBe(expected.length);
+    });
+
     it('requests LM Studio memory estimate on demand for the drafted context', async () => {
         const user = userEvent.setup();
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({

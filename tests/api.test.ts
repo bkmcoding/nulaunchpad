@@ -255,6 +255,23 @@ describe('loadAdminLmStudioModel', () => {
             }
         );
     });
+
+    it('sends an explicit flash-attention off instead of treating it as unset', async () => {
+        post.mockResolvedValueOnce({ data: { operation: null, result: null } });
+
+        await loadAdminLmStudioModel(7, 'local-llm', false, {
+            flashAttention: false,
+        });
+
+        expect(post).toHaveBeenCalledWith(
+            '/api/admin/extensions/nulaunchpad/services/7/lmstudio-models/load',
+            {
+                model: 'local-llm',
+                override: false,
+                flash_attention: false,
+            }
+        );
+    });
 });
 
 describe('swapAdminLmStudioModel', () => {

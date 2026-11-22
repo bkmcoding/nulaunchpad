@@ -166,6 +166,15 @@ function renderSection(element: ReactElement) {
     );
 }
 
+async function openLoadSettings(
+    user: ReturnType<typeof userEvent.setup>,
+    modelId: string
+): Promise<HTMLElement> {
+    await user.click(await screen.findByRole('button', { name: `Load settings for ${modelId}` }));
+
+    return screen.getByRole('dialog', { name: 'Load settings' });
+}
+
 function operation(action: 'load' | 'unload' | 'swap', state: 'running' | 'succeeded' = 'succeeded') {
     return {
         id: 'op_' + 'a'.repeat(32),
@@ -757,7 +766,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, {
                 contextLength: null,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,
@@ -868,7 +877,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
                 contextLength: null,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,
@@ -903,7 +912,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
                 contextLength: null,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,
@@ -1003,11 +1012,13 @@ describe('service page sections', () => {
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
 
-        await user.type(await screen.findByLabelText('Context length for local-llm'), '65536');
-        await user.type(screen.getByLabelText('Eval batch size for local-llm'), '512');
-        await user.type(screen.getByLabelText('Expert count for local-llm'), '8');
-        await user.click(screen.getByLabelText('Flash attention'));
-        await user.selectOptions(screen.getByLabelText('KV cache placement for local-llm'), 'gpu');
+        await openLoadSettings(user, 'local-llm');
+        await user.type(screen.getByLabelText('Context length'), '65536');
+        await user.type(screen.getByLabelText('Eval batch size'), '512');
+        await user.type(screen.getByLabelText('Expert count'), '8');
+        await user.selectOptions(screen.getByLabelText('Flash attention'), 'on');
+        await user.selectOptions(screen.getByLabelText('KV cache'), 'gpu');
+        await user.click(screen.getByRole('button', { name: 'Save settings' }));
         await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
 
         await waitFor(() => {
@@ -1032,10 +1043,44 @@ describe('service page sections', () => {
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
 
-        await user.selectOptions(
-            await screen.findByLabelText('KV cache placement for local-llm'),
-            'cpu'
-        );
+        await openLoadSettings(user, 'local-llm');
+        await user.selectOptions(screen.getByLabelText('KV cache'), 'cpu');
+        await user.click(screen.getByRole('button', { name: 'Save settings' }));
+        await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, {
+                contextLength: null,
+                flashAttention: null,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: false,
+            });
+        });
+    });
+
+    it('sends an explicit flash-attention off and resets to LM Studio defaults', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await openLoadSettings(user, 'local-llm');
+        expect(screen.getByLabelText('About context length')).toBeInTheDocument();
+
+        await user.selectOptions(screen.getByLabelText('Flash attention'), 'off');
+        await user.type(screen.getByLabelText('Context length'), '4096');
+        await user.click(screen.getByRole('button', { name: 'Reset to defaults' }));
+        expect((screen.getByLabelText('Context length') as HTMLInputElement).value).toBe('');
+
+        await user.selectOptions(screen.getByLabelText('Flash attention'), 'off');
+        await user.click(screen.getByRole('button', { name: 'Save settings' }));
+        expect(await screen.findByText('Custom load settings')).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
 
         await waitFor(() => {
@@ -1044,7 +1089,7 @@ describe('service page sections', () => {
                 flashAttention: false,
                 evalBatchSize: null,
                 numExperts: null,
-                offloadKvCacheToGpu: false,
+                offloadKvCacheToGpu: null,
             });
         });
     });
@@ -1082,7 +1127,9 @@ describe('service page sections', () => {
         expect(await screen.findByRole('button', { name: 'Estimate memory for local-llm' })).toBeInTheDocument();
         expect(estimateAdminLmStudioModel).not.toHaveBeenCalled();
 
-        await user.type(await screen.findByLabelText('Context length for local-llm'), '32768');
+        await openLoadSettings(user, 'local-llm');
+        await user.type(screen.getByLabelText('Context length'), '32768');
+        await user.click(screen.getByRole('button', { name: 'Save settings' }));
         await user.click(screen.getByRole('button', { name: 'Estimate memory for local-llm' }));
 
         await waitFor(() => {
@@ -1098,7 +1145,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
                 contextLength: 32768,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,
@@ -1140,7 +1187,9 @@ describe('service page sections', () => {
         const loadButton = await screen.findByRole('button', { name: 'Load local-llm' });
         expect(loadButton.textContent).toBe('Load');
 
-        await user.type(screen.getByLabelText('Context length for local-llm'), '32768');
+        await openLoadSettings(user, 'local-llm');
+        await user.type(screen.getByLabelText('Context length'), '32768');
+        await user.click(screen.getByRole('button', { name: 'Save settings' }));
         await user.click(loadButton);
 
         await waitFor(() => {
@@ -1149,7 +1198,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
                 contextLength: 32768,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,
@@ -1187,7 +1236,9 @@ describe('service page sections', () => {
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
 
-        await user.type(await screen.findByLabelText('Context length for local-llm'), '32768');
+        await openLoadSettings(user, 'local-llm');
+        await user.type(screen.getByLabelText('Context length'), '32768');
+        await user.click(screen.getByRole('button', { name: 'Save settings' }));
         await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
 
         expect(await screen.findByText('Memory check')).toBeInTheDocument();
@@ -1199,7 +1250,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
                 contextLength: 32768,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,
@@ -1237,7 +1288,9 @@ describe('service page sections', () => {
 
         renderSection(<LmStudioModelsSection serviceId={2} />);
 
-        await user.type(await screen.findByLabelText('Context length for local-tts'), '8192');
+        await openLoadSettings(user, 'local-tts');
+        await user.type(screen.getByLabelText('Context length'), '8192');
+        await user.click(screen.getByRole('button', { name: 'Save settings' }));
         await user.click(screen.getByRole('button', { name: 'Swap in local-tts for local-llm' }));
 
         await waitFor(() => {
@@ -1246,7 +1299,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(swapAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-tts', 'local-llm', {
                 contextLength: 8192,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,
@@ -1323,7 +1376,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(swapAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-tts', 'local-llm', {
                 contextLength: null,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,
@@ -1403,7 +1456,7 @@ describe('service page sections', () => {
         await waitFor(() => {
             expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, {
                 contextLength: null,
-                flashAttention: false,
+                flashAttention: null,
                 evalBatchSize: null,
                 numExperts: null,
                 offloadKvCacheToGpu: null,

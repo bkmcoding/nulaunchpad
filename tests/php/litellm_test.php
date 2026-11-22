@@ -2269,6 +2269,14 @@ PHP;
         assertSame([10000, 600000], $http->loadTimeouts);
     });
 
+    test('LM Studio load options omit defaults and preserve an explicit flash-attention off', function (): void {
+        assertSame([], (new LmStudioLoadOptions())->payload());
+        assertSame(
+            ['flash_attention' => false],
+            (new LmStudioLoadOptions(flashAttention: false))->payload(),
+        );
+    });
+
     test('LM Studio direct load forwards the optional load settings', function (): void {
         ExtensionSettingsRegistry::$settings = [
             'agent_lmstudio_service_id' => '',

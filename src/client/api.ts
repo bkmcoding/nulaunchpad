@@ -185,7 +185,7 @@ export async function getAdminLmStudioModels(serviceId: number): Promise<LmStudi
 
 export type LmStudioLoadOptions = {
     contextLength?: number | null;
-    flashAttention?: boolean;
+    flashAttention?: boolean | null;
     evalBatchSize?: number | null;
     numExperts?: number | null;
     offloadKvCacheToGpu?: boolean | null;
@@ -194,7 +194,7 @@ export type LmStudioLoadOptions = {
 function lmStudioLoadOptionBody(options: LmStudioLoadOptions): Record<string, number | boolean> {
     const {
         contextLength = null,
-        flashAttention = false,
+        flashAttention = null,
         evalBatchSize = null,
         numExperts = null,
         offloadKvCacheToGpu = null,
@@ -202,7 +202,7 @@ function lmStudioLoadOptionBody(options: LmStudioLoadOptions): Record<string, nu
 
     return {
         ...(contextLength === null ? {} : { context_length: contextLength }),
-        ...(flashAttention ? { flash_attention: true } : {}),
+        ...(flashAttention === null ? {} : { flash_attention: flashAttention }),
         ...(evalBatchSize === null ? {} : { eval_batch_size: evalBatchSize }),
         ...(numExperts === null ? {} : { num_experts: numExperts }),
         ...(offloadKvCacheToGpu === null ? {} : { offload_kv_cache_to_gpu: offloadKvCacheToGpu }),

@@ -146,7 +146,9 @@ class LmStudioModelControlController
         $override = (bool) ($validated['override'] ?? false);
         $options = new LmStudioLoadOptions(
             contextLength: array_key_exists('context_length', $validated) ? (int) $validated['context_length'] : null,
-            flashAttention: (bool) ($validated['flash_attention'] ?? false),
+            flashAttention: array_key_exists('flash_attention', $validated)
+                ? (bool) $validated['flash_attention']
+                : null,
             evalBatchSize: array_key_exists('eval_batch_size', $validated) ? (int) $validated['eval_batch_size'] : null,
             numExperts: array_key_exists('num_experts', $validated) ? (int) $validated['num_experts'] : null,
             offloadKvCacheToGpu: array_key_exists('offload_kv_cache_to_gpu', $validated)

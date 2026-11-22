@@ -228,14 +228,17 @@ nothing is queued until **Load anyway** is clicked. If the host agent cannot
 produce an estimate, the file-size check remains the fallback and can return
 `insufficient_memory`, which also offers **Load anyway**. The file-size badge
 remains a fast preflight: it compares the model file size only and ignores the
-KV cache, while the LM Studio estimate includes the drafted context. A load can
-also pass `context_length`, capped at the model's reported maximum;
-`flash_attention`; `eval_batch_size` and `num_experts`; and an
-`offload_kv_cache_to_gpu` choice. Each reaches LM Studio through the agent or
-directly, and leaving it unset leaves LM Studio's default in place. Keeping the
-KV cache on the CPU (`offload_kv_cache_to_gpu: false`) lowers GPU memory use at
-the cost of slower attention, but the file-size badge still compares only the
-model file size with usable memory.
+KV cache, while the LM Studio estimate includes the drafted context. The
+**Load settings** dialog on each unloaded row holds the optional overrides:
+`context_length`, capped at the model's reported maximum; flash attention
+(LM Studio default, on, or off); `eval_batch_size` and `num_experts`; and KV
+cache placement (LM Studio default, GPU, or RAM). Blank fields and default
+choices are omitted from the request, so LM Studio applies its own defaults;
+set a field only when you want to override it. Each reaches LM Studio through
+the agent or directly. Keeping the KV cache on the CPU
+(`offload_kv_cache_to_gpu: false`) lowers GPU memory use at the cost of slower
+attention, but the file-size badge still compares only the model file size with
+usable memory.
 
 When exactly one model is loaded, every other downloaded row also has a
 **Swap** action. Swap runs the same LM Studio estimate for the target's drafted

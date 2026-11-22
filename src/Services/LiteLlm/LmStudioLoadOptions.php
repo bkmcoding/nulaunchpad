@@ -10,7 +10,7 @@ final class LmStudioLoadOptions
 {
     public function __construct(
         public readonly ?int $contextLength = null,
-        public readonly bool $flashAttention = false,
+        public readonly ?bool $flashAttention = null,
         public readonly ?int $evalBatchSize = null,
         public readonly ?int $numExperts = null,
         public readonly ?bool $offloadKvCacheToGpu = null,
@@ -37,8 +37,8 @@ final class LmStudioLoadOptions
         if ($this->contextLength !== null) {
             $payload['context_length'] = $this->contextLength;
         }
-        if ($this->flashAttention) {
-            $payload['flash_attention'] = true;
+        if ($this->flashAttention !== null) {
+            $payload['flash_attention'] = $this->flashAttention;
         }
         if ($this->evalBatchSize !== null) {
             $payload['eval_batch_size'] = $this->evalBatchSize;

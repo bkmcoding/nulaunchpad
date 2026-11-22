@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Badge, Button, Dialog, Input, Switch, httpErrorToHuman, toast } from '@pterodactyl/sdk';
+import { Alert, Badge, Button, Dialog, Input, httpErrorToHuman, toast } from '@pterodactyl/sdk';
+import { Info, SlidersHorizontal } from 'lucide-react';
 import {
     estimateAdminLmStudioModel,
     getAgentMetrics,
@@ -39,7 +40,7 @@ type LoadDraft = {
     contextLength: string;
     evalBatchSize: string;
     numExperts: string;
-    flashAttention: boolean;
+    flashAttention: 'default' | 'on' | 'off';
     offloadKvCache: 'default' | 'gpu' | 'cpu';
 };
 type FitConflict =
@@ -50,7 +51,7 @@ const EMPTY_DRAFT: LoadDraft = {
     contextLength: '',
     evalBatchSize: '',
     numExperts: '',
-    flashAttention: false,
+    flashAttention: 'default',
     offloadKvCache: 'default',
 };
 
@@ -58,6 +59,14 @@ function optionalInt(value: string): number | null {
     const parsed = Number(value);
 
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function hasDraftOverrides(draft: LoadDraft): boolean {
+    return optionalInt(draft.contextLength) !== null
+        || optionalInt(draft.evalBatchSize) !== null
+        || optionalInt(draft.numExperts) !== null
+        || draft.flashAttention !== 'default'
+        || draft.offloadKvCache !== 'default';
 }
 
 function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -83,6 +92,8 @@ export function LmStudioModelsSection({
     const [conflict, setConflict] = useState<string | null>(null);
     const [fitConflict, setFitConflict] = useState<FitConflict | null>(null);
     const [loadDrafts, setLoadDrafts] = useState<Record<string, LoadDraft>>({});
+    const [optionsTarget, setOptionsTarget] = useState<LmStudioModel | null>(null);
+    const [optionsDraft, setOptionsDraft] = useState<LoadDraft>(EMPTY_DRAFT);
     const [estimates, setEstimates] = useState<Record<string, LmStudioEstimate>>({});
     const [estimateErrors, setEstimateErrors] = useState<Record<string, string>>({});
     const [checkingModel, setCheckingModel] = useState<string | null>(null);
@@ -116,16 +127,32 @@ export function LmStudioModelsSection({
     const reserveBytes = loadMemory?.memory_reserve_bytes ?? 0;
     const usableBytes = loadMemory ? loadMemory.usable_memory_bytes : availableBytes;
     const draftFor = (model: LmStudioModel): LoadDraft => loadDrafts[model.id] ?? EMPTY_DRAFT;
-    const updateDraft = (model: LmStudioModel, patch: Partial<LoadDraft>) => {
-        setLoadDrafts((current) => ({
-            ...current,
-            [model.id]: { ...(current[model.id] ?? EMPTY_DRAFT), ...patch },
-        }));
-        setFitConflict(null);
-        if (patch.contextLength !== undefined) {
-            setEstimates((current) => withoutKey(current, model.id));
-            setEstimateErrors((current) => withoutKey(current, model.id));
+    const openOptions = (model: LmStudioModel) => {
+        setOptionsTarget(model);
+        setOptionsDraft(loadDrafts[model.id] ?? EMPTY_DRAFT);
+    };
+    const closeOptions = () => setOptionsTarget(null);
+    const resetOptions = () => setOptionsDraft(EMPTY_DRAFT);
+    const saveOptions = () => {
+        if (!optionsTarget) {
+            return;
         }
+
+        const id = optionsTarget.id;
+        setLoadDrafts((current) => {
+            const next = { ...current };
+            if (hasDraftOverrides(optionsDraft)) {
+                next[id] = optionsDraft;
+            } else {
+                delete next[id];
+            }
+
+            return next;
+        });
+        setEstimates((current) => withoutKey(current, id));
+        setEstimateErrors((current) => withoutKey(current, id));
+        setFitConflict(null);
+        setOptionsTarget(null);
     };
     const loadPayload = (model: LmStudioModel, override: boolean): LoadRequest => {
         const draft = draftFor(model);
@@ -137,7 +164,9 @@ export function LmStudioModelsSection({
                 // The Panel caps the context length at the model maximum; the
                 // input's max is a hint.
                 contextLength: optionalInt(draft.contextLength),
-                flashAttention: draft.flashAttention,
+                flashAttention: draft.flashAttention === 'default'
+                    ? null
+                    : draft.flashAttention === 'on',
                 evalBatchSize: optionalInt(draft.evalBatchSize),
                 numExperts: optionalInt(draft.numExperts),
                 offloadKvCacheToGpu: draft.offloadKvCache === 'default'
@@ -599,9 +628,10 @@ export function LmStudioModelsSection({
                 </div>
                 <p className="nlp:mt-2 nlp:text-xs nlp:text-muted-foreground">
                     The badge compares the model file size with usable memory and ignores the KV cache.
-                    With the host agent, clicking Load runs LM Studio&apos;s own estimate for the drafted
-                    context; an estimate above usable memory asks for Load anyway. Swap estimates the
-                    target, unloads the current model first, then loads it as one tracked operation.
+                    With the host agent, clicking Load runs LM Studio&apos;s own estimate for the context
+                    from Load settings, or LM Studio&apos;s default when it is blank; an estimate above
+                    usable memory asks for Load anyway. Swap estimates the target, unloads the
+                    current model first, then loads it as one tracked operation.
                 </p>
                 {fitConflict ? (
                     <div
@@ -681,6 +711,7 @@ export function LmStudioModelsSection({
                                         : null;
                                     const context = contextLabel(model);
                                     const draft = draftFor(model);
+                                    const customOptions = hasDraftOverrides(draft);
                                     const estimateData = estimates[model.id];
                                     const estimateError = estimateErrors[model.id];
                                     const isRowEstimating = estimateMemory.isPending
@@ -714,6 +745,13 @@ export function LmStudioModelsSection({
                                                 {model.quantization ? ` · ${model.quantization}` : ''}
                                                 {sizeBytes !== null ? ` · ${formatBytes(sizeBytes)}` : ''}
                                                 {context ? ` · ${context}` : ''}
+                                                {!loaded && customOptions ? (
+                                                    <div className="nlp:mt-1">
+                                                        <Badge tone="neutral" variant="soft">
+                                                            Custom load settings
+                                                        </Badge>
+                                                    </div>
+                                                ) : null}
                                                 {!loaded && sizeBytes !== null ? (
                                                     <div className="nlp:mt-1">
                                                         <Badge
@@ -826,63 +864,19 @@ export function LmStudioModelsSection({
                                                     </div>
                                                 ) : (
                                                     <div className="nlp:flex nlp:flex-col nlp:items-end nlp:gap-2">
-                                                        <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:gap-2">
-                                                            <Input
-                                                                type="number"
-                                                                min={1}
-                                                                max={model.max_context_length ?? undefined}
-                                                                step={1}
-                                                                value={draft.contextLength}
-                                                                placeholder={model.max_context_length
-                                                                    ? `max ${formatTokens(model.max_context_length)}`
-                                                                    : 'Context'}
-                                                                aria-label={`Context length for ${model.id}`}
-                                                                className="nlp:w-28"
-                                                                disabled={isRowChecking}
-                                                                onChange={(event) => updateDraft(model, { contextLength: event.target.value })}
-                                                            />
-                                                            <Input
-                                                                type="number"
-                                                                min={1}
-                                                                step={1}
-                                                                value={draft.evalBatchSize}
-                                                                placeholder="Eval batch"
-                                                                aria-label={`Eval batch size for ${model.id}`}
-                                                                className="nlp:w-24"
-                                                                onChange={(event) => updateDraft(model, { evalBatchSize: event.target.value })}
-                                                            />
-                                                            <Input
-                                                                type="number"
-                                                                min={1}
-                                                                step={1}
-                                                                value={draft.numExperts}
-                                                                placeholder="Experts"
-                                                                aria-label={`Expert count for ${model.id}`}
-                                                                className="nlp:w-20"
-                                                                onChange={(event) => updateDraft(model, { numExperts: event.target.value })}
-                                                            />
-                                                            <Switch
-                                                                checked={draft.flashAttention}
-                                                                onChange={(checked) => updateDraft(model, { flashAttention: checked })}
-                                                                label="Flash attention"
-                                                            />
-                                                            <label className="nlp:flex nlp:items-center nlp:gap-1 nlp:text-xs nlp:text-muted-foreground">
-                                                                <span>KV cache</span>
-                                                                <select
-                                                                    value={draft.offloadKvCache}
-                                                                    aria-label={`KV cache placement for ${model.id}`}
-                                                                    className="nlp:h-8 nlp:rounded-md nlp:border nlp:border-border nlp:bg-background nlp:px-2 nlp:text-xs"
-                                                                    onChange={(event) => updateDraft(model, {
-                                                                        offloadKvCache: event.target.value as LoadDraft['offloadKvCache'],
-                                                                    })}
-                                                                >
-                                                                    <option value="default">Default</option>
-                                                                    <option value="gpu">GPU</option>
-                                                                    <option value="cpu">RAM</option>
-                                                                </select>
-                                                            </label>
-                                                        </div>
-                                                        <div className="nlp:flex nlp:items-center nlp:gap-2">
+                                                        <div className="nlp:flex nlp:flex-wrap nlp:items-center nlp:justify-end nlp:gap-2">
+                                                            <Button
+                                                                isSecondary
+                                                                size="xsmall"
+                                                                type="button"
+                                                                aria-label={`Load settings for ${model.id}`}
+                                                                title="Load settings"
+                                                                aria-haspopup="dialog"
+                                                                disabled={busy}
+                                                                onClick={() => openOptions(model)}
+                                                            >
+                                                                <SlidersHorizontal className="nlp:size-3.5" aria-hidden />
+                                                            </Button>
                                                             {agentLoadTimeoutMs !== null ? (
                                                                 <Button
                                                                     isSecondary
@@ -952,6 +946,165 @@ export function LmStudioModelsSection({
                     {routingNote}
                 </p>
             ) : null}
+            <Dialog
+                open={optionsTarget !== null}
+                onClose={closeOptions}
+                title="Load settings"
+                description={optionsTarget
+                    ? `Optional overrides for ${optionsTarget.id}. Blank fields and Default choices use LM Studio's own values.`
+                    : undefined}
+            >
+                <div className="nlp:grid nlp:gap-4">
+                    <p className="nlp:text-xs nlp:text-muted-foreground">
+                        NuLaunchpad sends only the values you change. Leave everything on its default
+                        to let LM Studio choose the context, memory, and batching settings. Saved
+                        settings apply to this model&apos;s next Load or Swap.
+                    </p>
+                    <div className="nlp:grid nlp:gap-1.5">
+                        <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                            <label htmlFor="nlp-load-context" className="nlp:text-sm nlp:font-medium">
+                                Context length
+                            </label>
+                            <InfoHint label="About context length">
+                                Tokens of conversation the model can hold. Leave blank for LM Studio&apos;s
+                                default; a larger context uses more memory.
+                            </InfoHint>
+                        </div>
+                        <Input
+                            id="nlp-load-context"
+                            type="number"
+                            min={1}
+                            max={optionsTarget?.max_context_length ?? undefined}
+                            step={1}
+                            value={optionsDraft.contextLength}
+                            placeholder="LM Studio default"
+                            onChange={(event) => setOptionsDraft((current) => ({
+                                ...current,
+                                contextLength: event.target.value,
+                            }))}
+                        />
+                        {optionsTarget?.max_context_length ? (
+                            <p className="nlp:text-xs nlp:text-muted-foreground">
+                                Model maximum: {formatTokens(optionsTarget.max_context_length)} tokens.
+                            </p>
+                        ) : null}
+                    </div>
+                    <div className="nlp:grid nlp:gap-4 nlp:sm:grid-cols-2">
+                        <div className="nlp:grid nlp:gap-1.5">
+                            <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                                <label htmlFor="nlp-load-flash" className="nlp:text-sm nlp:font-medium">
+                                    Flash attention
+                                </label>
+                                <InfoHint label="About flash attention">
+                                    Default lets LM Studio decide. On can reduce memory use and speed up
+                                    supported models; Off is useful if you see rendering artifacts.
+                                </InfoHint>
+                            </div>
+                            <select
+                                id="nlp-load-flash"
+                                value={optionsDraft.flashAttention}
+                                className="nlp:h-9 nlp:rounded-md nlp:border nlp:border-border nlp:bg-background nlp:px-2 nlp:text-sm"
+                                onChange={(event) => setOptionsDraft((current) => ({
+                                    ...current,
+                                    flashAttention: event.target.value as LoadDraft['flashAttention'],
+                                }))}
+                            >
+                                <option value="default">LM Studio default</option>
+                                <option value="on">On</option>
+                                <option value="off">Off</option>
+                            </select>
+                        </div>
+                        <div className="nlp:grid nlp:gap-1.5">
+                            <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                                <label htmlFor="nlp-load-kv" className="nlp:text-sm nlp:font-medium">
+                                    KV cache
+                                </label>
+                                <InfoHint label="About KV cache placement">
+                                    Default lets LM Studio decide. GPU keeps the cache in VRAM for speed;
+                                    RAM frees VRAM but can be slower.
+                                </InfoHint>
+                            </div>
+                            <select
+                                id="nlp-load-kv"
+                                value={optionsDraft.offloadKvCache}
+                                className="nlp:h-9 nlp:rounded-md nlp:border nlp:border-border nlp:bg-background nlp:px-2 nlp:text-sm"
+                                onChange={(event) => setOptionsDraft((current) => ({
+                                    ...current,
+                                    offloadKvCache: event.target.value as LoadDraft['offloadKvCache'],
+                                }))}
+                            >
+                                <option value="default">LM Studio default</option>
+                                <option value="gpu">GPU</option>
+                                <option value="cpu">RAM</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div className="nlp:grid nlp:gap-4 nlp:sm:grid-cols-2">
+                        <div className="nlp:grid nlp:gap-1.5">
+                            <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                                <label htmlFor="nlp-load-eval-batch" className="nlp:text-sm nlp:font-medium">
+                                    Eval batch size
+                                </label>
+                                <InfoHint label="About eval batch size">
+                                    Prompt tokens processed per batch. Leave blank for LM Studio&apos;s
+                                    default; lower it if a large prompt runs out of memory.
+                                </InfoHint>
+                            </div>
+                            <Input
+                                id="nlp-load-eval-batch"
+                                type="number"
+                                min={1}
+                                step={1}
+                                value={optionsDraft.evalBatchSize}
+                                placeholder="LM Studio default"
+                                onChange={(event) => setOptionsDraft((current) => ({
+                                    ...current,
+                                    evalBatchSize: event.target.value,
+                                }))}
+                            />
+                        </div>
+                        <div className="nlp:grid nlp:gap-1.5">
+                            <div className="nlp:flex nlp:items-center nlp:gap-1.5">
+                                <label htmlFor="nlp-load-experts" className="nlp:text-sm nlp:font-medium">
+                                    Expert count
+                                </label>
+                                <InfoHint label="About expert count">
+                                    Only for Mixture-of-Experts models. Leave blank for LM Studio&apos;s
+                                    default; fewer experts use less memory.
+                                </InfoHint>
+                            </div>
+                            <Input
+                                id="nlp-load-experts"
+                                type="number"
+                                min={1}
+                                step={1}
+                                value={optionsDraft.numExperts}
+                                placeholder="LM Studio default"
+                                onChange={(event) => setOptionsDraft((current) => ({
+                                    ...current,
+                                    numExperts: event.target.value,
+                                }))}
+                            />
+                        </div>
+                    </div>
+                </div>
+                <Dialog.Footer>
+                    <Button
+                        isSecondary
+                        type="button"
+                        disabled={!hasDraftOverrides(optionsDraft)}
+                        onClick={resetOptions}
+                    >
+                        Reset to defaults
+                    </Button>
+                    <Button isSecondary type="button" onClick={closeOptions}>
+                        Cancel
+                    </Button>
+                    <Button type="button" onClick={saveOptions}>
+                        Save settings
+                    </Button>
+                </Dialog.Footer>
+            </Dialog>
             <Dialog
                 open={routeTarget !== null}
                 onClose={closeRoute}
@@ -1083,6 +1236,25 @@ function estimateFitLabel(estimate: LmStudioEstimate, usableBytes: number | null
     return estimate.total_memory_bytes <= usableBytes
         ? `fits in ${formatBytes(usableBytes)} usable`
         : `won't fit in ${formatBytes(usableBytes)} usable`;
+}
+
+function InfoHint({ label, children }: { label: string; children: ReactNode }) {
+    return (
+        <span
+            role="img"
+            aria-label={label}
+            tabIndex={0}
+            className="nlp:group nlp:relative nlp:inline-flex nlp:cursor-help nlp:align-middle"
+        >
+            <Info className="nlp:size-3.5 nlp:text-muted-foreground" aria-hidden />
+            <span
+                role="tooltip"
+                className="nlp:pointer-events-none nlp:absolute nlp:bottom-full nlp:left-0 nlp:z-30 nlp:mb-2 nlp:hidden nlp:w-64 nlp:rounded-lg nlp:border nlp:border-border nlp:bg-card nlp:p-2 nlp:text-xs nlp:font-normal nlp:normal-case nlp:leading-snug nlp:tracking-normal nlp:text-card-foreground nlp:shadow-lg nlp:group-hover:block nlp:group-focus:block"
+            >
+                {children}
+            </span>
+        </span>
+    );
 }
 
 function SmokeResult({ result }: { result: LmStudioSmokeResult }) {

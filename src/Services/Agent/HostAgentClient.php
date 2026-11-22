@@ -3,6 +3,7 @@
 namespace NuLaunchpad\Services\Agent;
 
 use JsonException;
+use NuLaunchpad\Services\LiteLlm\LmStudioLoadOptions;
 
 final class HostAgentClient implements AgentInventoryClient
 {
@@ -10,6 +11,7 @@ final class HostAgentClient implements AgentInventoryClient
     private const SERVICE_PATTERN = '/^[a-z0-9][a-z0-9-]{0,63}$/';
     private const OPERATION_PATTERN = '/^op_[A-Za-z0-9_-]{20,64}$/';
     private const MODEL_CONTROL_TIMEOUT_MS = 15_000;
+    private const ESTIMATE_TIMEOUT_MS = 25_000;
 
     public function __construct(
         private readonly HostAgentConfig $config,
@@ -67,19 +69,63 @@ final class HostAgentClient implements AgentInventoryClient
     }
 
     /**
+     * Ask the agent for LM Studio's own memory estimate for one model and
+     * context. The agent runs the local CLI, so this never loads the model.
+     *
+     * @return array{estimate: array<string, mixed>, message: null}|array{estimate: null, message: string}
+     */
+    public function estimateModel(string $serviceId, string $model, ?int $contextLength): array
+    {
+        $this->assertServiceId($serviceId);
+        $payload = ['model' => $this->identifier($model)];
+        if ($contextLength !== null) {
+            $payload['context_length'] = $contextLength;
+        }
+
+        $response = $this->request(
+            'POST',
+            '/v1/services/' . $serviceId . '/models/estimate',
+            '',
+            null,
+            false,
+            json_encode($payload, JSON_THROW_ON_ERROR),
+            self::ESTIMATE_TIMEOUT_MS,
+        );
+
+        if (! array_key_exists('estimate', $response) || ! array_key_exists('message', $response)) {
+            throw new AgentException('invalid_response', 'The host agent returned an invalid memory estimate.', 502);
+        }
+
+        $estimate = $response['estimate'];
+        $message = $response['message'];
+        if (($estimate !== null && ! is_array($estimate))
+            || ($message !== null && ! is_string($message))
+            || ($estimate === null) === ($message === null)) {
+            throw new AgentException('invalid_response', 'The host agent returned an invalid memory estimate.', 502);
+        }
+
+        return ['estimate' => $estimate, 'message' => $message];
+    }
+
+    /**
      * Ask the agent to queue one LM Studio load or unload. The agent answers
      * with an operation immediately and runs the control call in the
      * background, so this request never waits for a model load.
      */
-    public function startModelControl(string $serviceId, string $action, string $identifier): AgentOperation
-    {
+    public function startModelControl(
+        string $serviceId,
+        string $action,
+        string $identifier,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
+    ): AgentOperation {
         if (! in_array($action, ['load', 'unload'], true)) {
             throw new AgentException('invalid_action', 'Only load and unload are supported.', 422);
         }
 
         $this->assertServiceId($serviceId);
+
         $payload = $action === 'load'
-            ? ['model' => $this->identifier($identifier)]
+            ? ['model' => $this->identifier($identifier)] + $options->payload()
             : ['instance_id' => $this->identifier($identifier)];
         $requestId = HostAgentSigner::requestId();
 
@@ -93,6 +139,45 @@ final class HostAgentClient implements AgentInventoryClient
             self::MODEL_CONTROL_TIMEOUT_MS,
         );
 
+        return $this->operationFromResponse($response, $serviceId, $action);
+    }
+
+    /**
+     * Ask the agent to queue one swap: unload the current instance, then load
+     * the target model. The agent returns one operation for the whole sequence.
+     */
+    public function startModelSwap(
+        string $serviceId,
+        string $model,
+        string $instanceId,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
+    ): AgentOperation {
+        $this->assertServiceId($serviceId);
+
+        $payload = [
+            'model' => $this->identifier($model),
+            'instance_id' => $this->identifier($instanceId),
+        ] + $options->payload();
+        $requestId = HostAgentSigner::requestId();
+
+        $response = $this->request(
+            'POST',
+            '/v1/services/' . $serviceId . '/models/swap',
+            $requestId,
+            $requestId,
+            true,
+            json_encode($payload, JSON_THROW_ON_ERROR),
+            self::MODEL_CONTROL_TIMEOUT_MS,
+        );
+
+        return $this->operationFromResponse($response, $serviceId, 'swap');
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     */
+    private function operationFromResponse(array $response, string $serviceId, string $action): AgentOperation
+    {
         if (! is_array($response['operation'] ?? null)) {
             throw new AgentException(
                 'agent_outdated',

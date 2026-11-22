@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 type State string
@@ -74,7 +75,7 @@ func (p Probe) Check(ctx context.Context, target config.HealthConfig) Result {
 		return unknown(checkedAt, "The health request could not be created.")
 	}
 
-	request.Header.Set("User-Agent", "nulaunchpad-agent/0.1")
+	request.Header.Set("User-Agent", version.UserAgent)
 	request.Header.Set("Accept", "*/*")
 
 	timeout := time.Duration(target.EffectiveTimeoutMS()) * time.Millisecond

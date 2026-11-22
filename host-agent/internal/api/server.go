@@ -20,19 +20,21 @@ import (
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/metrics"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 const (
 	APIVersion            = "1.3"
-	AgentVersion          = "0.5.1"
+	AgentVersion          = version.AgentVersion
 	SigningRevision       = 2
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second
 	defaultPollInterval   = 250 * time.Millisecond
+	maxContextLength      = 10_000_000
 )
 
 var (
-	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop|models|models/load|models/unload)$`)
+	servicePath   = regexp.MustCompile(`^/v1/services/([a-z0-9][a-z0-9-]{0,63})/(health|start|stop|models|models/load|models/unload|models/swap|models/estimate)$`)
 	operationPath = regexp.MustCompile(`^/v1/operations/(op_[A-Za-z0-9_-]{20,64})$`)
 )
 
@@ -113,7 +115,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowBody := route.action == "models/load" || route.action == "models/unload"
+	allowBody := route.action == "models/load" || route.action == "models/unload" || route.action == "models/swap" || route.action == "models/estimate"
 	body, status, code, message := readBody(r, allowBody)
 	if status != 0 {
 		s.writeError(w, requestID, status, code, message)
@@ -121,7 +123,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	control := route.action == "start" || route.action == "stop" ||
-		route.action == "models/load" || route.action == "models/unload"
+		route.action == "models/load" || route.action == "models/unload" || route.action == "models/swap"
 	verifier := auth.Verifier{Keys: s.Keys, Replay: s.Replay, Now: s.Now}
 	verified, err := verifier.Verify(r.Method, r.URL.RequestURI(), r.Header, body, auth.VerifyOptions{Control: control})
 	if err != nil {
@@ -136,10 +138,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{"services": s.services()})
 	case path == "/v1/host/metrics" && r.Method == http.MethodGet:
 		s.hostMetrics(w, r, verified)
+	case route.serviceID != "" && route.action == "models/estimate":
+		s.modelEstimate(w, r, verified, route.serviceID, body)
 	case route.serviceID != "" && route.action == "models/load":
 		s.modelControl(w, r, verified, route.serviceID, "load", body)
 	case route.serviceID != "" && route.action == "models/unload":
 		s.modelControl(w, r, verified, route.serviceID, "unload", body)
+	case route.serviceID != "" && route.action == "models/swap":
+		s.modelControl(w, r, verified, route.serviceID, "swap", body)
 	case route.operationID != "" && r.Method == http.MethodGet:
 		s.operation(w, verified, route.operationID)
 	case route.serviceID != "" && route.action == "health":
@@ -295,9 +301,10 @@ func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID 
 	}
 
 	s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{
-		"service_id": service.ID,
-		"models":     models,
-		"message":    messagePtr,
+		"service_id":      service.ID,
+		"models":          models,
+		"message":         messagePtr,
+		"load_timeout_ms": service.Models.EffectiveLoadTimeoutMS(),
 	})
 
 	s.Audit.Write("models", map[string]any{
@@ -309,11 +316,69 @@ func (s *Server) models(w http.ResponseWriter, verified auth.Context, serviceID 
 	})
 }
 
-// modelControl loads or unloads one LM Studio model through the configured
-// http service. The identifier arrives in a JSON body and is posted to LM
-// Studio's fixed v1 paths, so the agent never becomes a general proxy. The
-// operation is queued and the load runs in the background, so a slow load never
-// holds a Panel request open behind its proxy timeout.
+// modelEstimate asks LM Studio's CLI for its own resource estimate without
+// loading the model. It stays synchronous because the CLI is fast relative to
+// a load, and the Panel requests it only when an administrator asks for it.
+func (s *Server) modelEstimate(w http.ResponseWriter, r *http.Request, verified auth.Context, serviceID string, body []byte) {
+	service, ok := s.service(serviceID)
+	if !ok {
+		s.writeError(w, verified.RequestID, http.StatusNotFound, "service_not_found", "The requested service is not configured.")
+		return
+	}
+
+	if service.Models == nil || service.Kind != "http" || !service.HasAction("models") {
+		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model memory estimates.")
+		return
+	}
+
+	var payload struct {
+		Model         string `json:"model"`
+		ContextLength *int64 `json:"context_length"`
+	}
+	if len(body) == 0 || json.Unmarshal(body, &payload) != nil {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "The request body must be a JSON object naming a model.")
+		return
+	}
+
+	identifier := inventory.Identifier(payload.Model)
+	if identifier == "" {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_model", "The model identifier is not valid.")
+		return
+	}
+	if payload.ContextLength != nil &&
+		(*payload.ContextLength < 1 || *payload.ContextLength > maxContextLength) {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "context_length must be between 1 and 10000000.")
+		return
+	}
+
+	estimate, message := s.Inventory.Estimate(r.Context(), identifier, payload.ContextLength)
+	response := struct {
+		Estimate *inventory.Estimate `json:"estimate"`
+		Message  *string             `json:"message"`
+	}{}
+	if message == "" {
+		response.Estimate = &estimate
+	} else {
+		response.Message = &message
+	}
+
+	s.Audit.Write("models.estimate", map[string]any{
+		"request_id":     verified.RequestID,
+		"key_id":         verified.KeyID,
+		"service_id":     service.ID,
+		"model":          identifier,
+		"context_length": payload.ContextLength,
+		"available":      response.Estimate != nil,
+	})
+
+	s.writeJSON(w, verified.RequestID, http.StatusOK, response)
+}
+
+// modelControl loads, unloads, or swaps one LM Studio model through the
+// configured http service. The identifiers arrive in a JSON body and are posted
+// to LM Studio's fixed v1 paths, so the agent never becomes a general proxy. The
+// operation is queued and runs in the background, so a slow load never holds a
+// Panel request open behind its proxy timeout.
 func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified auth.Context, serviceID, action string, body []byte) {
 	service, ok := s.service(serviceID)
 	if !ok {
@@ -321,27 +386,55 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 		return
 	}
 
-	if !service.HasAction(action) || service.Models == nil || service.Kind != "http" {
-		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model load or unload requests.")
+	allowed := service.Models != nil && service.Kind == "http" && service.HasAction(action)
+	if action == "swap" {
+		allowed = service.Models != nil && service.Kind == "http" &&
+			service.HasAction("load") && service.HasAction("unload")
+	}
+	if !allowed {
+		s.writeError(w, verified.RequestID, http.StatusForbidden, "action_not_allowed", "This service does not allow model load, unload, or swap requests.")
 		return
 	}
 
 	var payload struct {
-		Model      string `json:"model"`
-		InstanceID string `json:"instance_id"`
+		Model               string `json:"model"`
+		InstanceID          string `json:"instance_id"`
+		ContextLength       *int64 `json:"context_length"`
+		FlashAttention      *bool  `json:"flash_attention"`
+		EvalBatchSize       *int64 `json:"eval_batch_size"`
+		NumExperts          *int64 `json:"num_experts"`
+		OffloadKVCacheToGPU *bool  `json:"offload_kv_cache_to_gpu"`
 	}
 	if len(body) == 0 || json.Unmarshal(body, &payload) != nil {
 		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "The request body must be a JSON object naming a model or instance.")
 		return
 	}
 
-	identifier := inventory.Identifier(payload.Model)
-	if action == "unload" {
-		identifier = inventory.Identifier(payload.InstanceID)
-	}
-	if identifier == "" {
+	modelID := inventory.Identifier(payload.Model)
+	instanceID := inventory.Identifier(payload.InstanceID)
+	if (action == "load" || action == "swap") && modelID == "" {
 		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_model", "The model or instance identifier is not valid.")
 		return
+	}
+	if (action == "unload" || action == "swap") && instanceID == "" {
+		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_model", "The model or instance identifier is not valid.")
+		return
+	}
+
+	if action == "load" || action == "swap" {
+		if payload.ContextLength != nil &&
+			(*payload.ContextLength < 1 || *payload.ContextLength > maxContextLength) {
+			s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "context_length must be between 1 and 10000000.")
+			return
+		}
+		if payload.EvalBatchSize != nil && *payload.EvalBatchSize < 1 {
+			s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "eval_batch_size must be at least 1.")
+			return
+		}
+		if payload.NumExperts != nil && *payload.NumExperts < 1 {
+			s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "num_experts must be at least 1.")
+			return
+		}
 	}
 
 	if s.Operations == nil {
@@ -374,13 +467,24 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 	operation, _ = s.Operations.GetAny(operation.ID)
 	s.writeOperation(w, verified.RequestID, operation, http.StatusAccepted)
 
-	go s.executeModelControl(operation.ID, *service.Models, action, identifier)
+	options := inventory.LoadOptions{}
+	if action == "load" || action == "swap" {
+		options = inventory.LoadOptions{
+			ContextLength:       payload.ContextLength,
+			FlashAttention:      payload.FlashAttention,
+			EvalBatchSize:       payload.EvalBatchSize,
+			NumExperts:          payload.NumExperts,
+			OffloadKVCacheToGPU: payload.OffloadKVCacheToGPU,
+		}
+	}
+	go s.executeModelControl(operation.ID, *service.Models, action, modelID, instanceID, options)
 }
 
 // executeModelControl runs one queued LM Studio control action. The load
 // timeout belongs to this background context, not to the HTTP request that
-// accepted the operation.
-func (s *Server) executeModelControl(operationID string, target config.ModelsConfig, action, identifier string) {
+// accepted the operation. A swap gets twice the load budget plus a small buffer
+// because it unloads the current instance and then loads the target.
+func (s *Server) executeModelControl(operationID string, target config.ModelsConfig, action, modelID, instanceID string, options inventory.LoadOptions) {
 	operation, ok := s.Operations.GetAny(operationID)
 	if !ok || operation.State != operations.Queued {
 		return
@@ -391,19 +495,30 @@ func (s *Server) executeModelControl(operationID string, target config.ModelsCon
 	}
 
 	timeout := time.Duration(target.EffectiveLoadTimeoutMS())*time.Millisecond + 5*time.Second
+	if action == "swap" {
+		timeout = 2*time.Duration(target.EffectiveLoadTimeoutMS())*time.Millisecond + 10*time.Second
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	var message string
-	if action == "load" {
-		_, message = s.Inventory.Load(ctx, target, identifier)
-	} else {
-		_, message = s.Inventory.Unload(ctx, target, identifier)
+	switch action {
+	case "load":
+		_, message = s.Inventory.Load(ctx, target, modelID, options)
+	case "unload":
+		_, message = s.Inventory.Unload(ctx, target, instanceID)
+	case "swap":
+		_, message = s.Inventory.Unload(ctx, target, instanceID)
+		if message == "" {
+			_, message = s.Inventory.Load(ctx, target, modelID, options)
+		}
 	}
 
 	if message != "" {
 		code := "upstream_error"
-		if ctx.Err() != nil || message == inventory.LoadTimeoutMessage {
+		if ctx.Err() != nil ||
+			message == inventory.LoadTimeoutMessage ||
+			message == inventory.UnloadTimeoutMessage {
 			code = "upstream_timeout"
 		}
 		s.finishModel(operation, operations.Failed, code, message)

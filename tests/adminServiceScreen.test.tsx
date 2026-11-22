@@ -36,6 +36,7 @@ vi.mock('../src/client/api', () => ({
     getServers: vi.fn(),
     loadAdminLmStudioModel: vi.fn(),
     refreshAdminServiceHealth: vi.fn(),
+    swapAdminLmStudioModel: vi.fn(),
     unloadAdminLmStudioModel: vi.fn(),
 }));
 
@@ -89,6 +90,10 @@ beforeEach(() => {
                 pressure: 'normal',
             },
             gpu: { model: 'Example GPU', utilization_percent: 0, memory_used_bytes: 0 },
+        },
+        model_load: {
+            memory_reserve_bytes: 2147483648,
+            usable_memory_bytes: 32212254720,
         },
     });
     vi.mocked(getAgentRuntime).mockResolvedValue({

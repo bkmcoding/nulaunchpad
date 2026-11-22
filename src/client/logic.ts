@@ -765,6 +765,21 @@ function upstreamCandidates(value: string | null): string[] {
 }
 
 /**
+ * Turn a downloaded model ID into a safe, readable LiteLLM model alias.
+ * The admin can edit the prefilled value before confirming the route.
+ */
+export function modelAliasFromModelId(modelId: string): string {
+    const slug = modelId
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 120)
+        .replace(/-+$/g, '');
+
+    return slug === '' ? 'model' : slug;
+}
+
+/**
  * Compare downloaded LM Studio models with LiteLLM's alias-to-upstream map.
  * Provider prefixes are removed for matching so an `openai/<model>` route
  * matches the `<model>` ID reported by LM Studio.

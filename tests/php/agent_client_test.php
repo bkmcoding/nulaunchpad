@@ -8,6 +8,7 @@ require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentSigner.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentConfig.php';
 require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
+require __DIR__.'/../../src/Services/LiteLlm/LmStudioLoadOptions.php';
 require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentClient.php';
 require __DIR__.'/../../src/Services/Agent/AgentDiscoveryService.php';
@@ -19,6 +20,7 @@ use NuLaunchpad\Services\Agent\AgentTransport;
 use NuLaunchpad\Services\Agent\HostAgentClient;
 use NuLaunchpad\Services\Agent\HostAgentConfig;
 use NuLaunchpad\Services\Agent\HostAgentSigner;
+use NuLaunchpad\Services\LiteLlm\LmStudioLoadOptions;
 
 final class FakeTransport implements AgentTransport
 {
@@ -244,6 +246,23 @@ $modelControlTransport = new class implements AgentTransport {
         $path = parse_url($url, PHP_URL_PATH) ?: '';
         $operationId = 'op_'.str_repeat('a', 32);
 
+        if ($method === 'POST' && str_ends_with($path, '/models/estimate')) {
+            return new AgentResponse(200, [
+                'content-type' => ['application/json'],
+                'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+            ], json_encode([
+                'estimate' => [
+                    'model' => 'local-llm',
+                    'context_length' => 32768,
+                    'gpu_memory_bytes' => 1073741824,
+                    'total_memory_bytes' => 2147483648,
+                    'confidence' => 'LOW',
+                    'message' => 'This model may be loaded based on your resource guardrails settings.',
+                ],
+                'message' => null,
+            ], JSON_THROW_ON_ERROR));
+        }
+
         if ($method === 'GET') {
             $operation = [
                 'id' => $operationId,
@@ -280,13 +299,22 @@ $modelControlTransport = new class implements AgentTransport {
 };
 
 $controlClient = new HostAgentClient($config, $modelControlTransport);
-$loadOperation = $controlClient->startModelControl('lmstudio', 'load', 'local-llm');
+$loadOperation = $controlClient->startModelControl('lmstudio', 'load', 'local-llm', new LmStudioLoadOptions(
+    contextLength: 32768,
+    flashAttention: true,
+    evalBatchSize: 512,
+    numExperts: 8,
+    offloadKvCacheToGpu: false,
+));
 $controlRequest = $modelControlTransport->requests[0];
 $controlPath = parse_url($controlRequest['url'], PHP_URL_PATH);
 
 $assert($controlRequest['method'] === 'POST', 'model load was not a POST');
 $assert($controlPath === '/v1/services/lmstudio/models/load', 'model load target was '.$controlPath);
-$assert($controlRequest['body'] === '{"model":"local-llm"}', 'model load body was '.$controlRequest['body']);
+$assert(
+    $controlRequest['body'] === '{"model":"local-llm","context_length":32768,"flash_attention":true,"eval_batch_size":512,"num_experts":8,"offload_kv_cache_to_gpu":false}',
+    'model load body was '.$controlRequest['body'],
+);
 $assert($controlRequest['headers']['Content-Type'] === 'application/json', 'model load omitted the JSON content type');
 $assert(
     preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $controlRequest['headers']['Idempotency-Key'] ?? '') === 1,
@@ -329,6 +357,71 @@ $assert(
     'model operation poll target was '.parse_url($pollRequest['url'], PHP_URL_PATH),
 );
 $assert($polled->state === 'succeeded', 'model operation poll lost the state');
+
+$estimate = $controlClient->estimateModel('lmstudio', 'local-llm', 32768);
+$estimateRequest = $modelControlTransport->requests[3];
+$assert(
+    parse_url($estimateRequest['url'], PHP_URL_PATH) === '/v1/services/lmstudio/models/estimate',
+    'model estimate target was '.parse_url($estimateRequest['url'], PHP_URL_PATH),
+);
+$assert($estimateRequest['body'] === '{"model":"local-llm","context_length":32768}', 'model estimate body was '.$estimateRequest['body']);
+$assert(! isset($estimateRequest['headers']['Idempotency-Key']), 'read-only model estimate included an idempotency header');
+$assert($estimate['estimate']['confidence'] === 'LOW', 'model estimate lost its confidence');
+$assert($estimate['estimate']['total_memory_bytes'] === 2147483648, 'model estimate lost its total memory');
+
+$swapOperation = $controlClient->startModelSwap(
+    'lmstudio',
+    'local-tts',
+    'local-llm',
+    new LmStudioLoadOptions(contextLength: 8192, flashAttention: true),
+);
+$swapRequest = $modelControlTransport->requests[4];
+$assert(
+    parse_url($swapRequest['url'], PHP_URL_PATH) === '/v1/services/lmstudio/models/swap',
+    'model swap target was '.parse_url($swapRequest['url'], PHP_URL_PATH),
+);
+$assert(
+    $swapRequest['body'] === '{"model":"local-tts","instance_id":"local-llm","context_length":8192,"flash_attention":true}',
+    'model swap body was '.$swapRequest['body'],
+);
+$assert(
+    $swapRequest['headers']['X-NLP-Signature'] === HostAgentSigner::sign(
+        'POST',
+        '/v1/services/lmstudio/models/swap',
+        'nlp-test-1',
+        $swapRequest['headers']['X-NLP-Timestamp'],
+        $swapRequest['headers']['X-NLP-Nonce'],
+        $swapRequest['headers']['X-NLP-Request-Id'],
+        $swapRequest['headers']['Idempotency-Key'],
+        $swapRequest['body'],
+        $secret,
+    ),
+    'model swap signature does not cover the JSON body',
+);
+$assert($swapOperation->state === 'queued', 'model swap did not return a queued operation');
+$assert($swapOperation->action === 'swap', 'model swap operation lost its action');
+$assert(
+    ($swapRequest['headers']['Idempotency-Key'] ?? '') !== $controlRequest['headers']['Idempotency-Key'],
+    'model swap reused the load idempotency key',
+);
+
+$invalidEstimateTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(200, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode(['estimate' => 'invalid', 'message' => null], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($config, $invalidEstimateTransport))->estimateModel('lmstudio', 'local-llm', 32768);
+    $failures[] = 'invalid estimate payload was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'invalid_response', 'invalid estimate payload was not typed');
+    $assert($exception->httpStatus === 502, 'invalid estimate payload did not map to 502');
+}
 
 try {
     $controlClient->startModelControl('lmstudio', 'load', "bad\nmodel");

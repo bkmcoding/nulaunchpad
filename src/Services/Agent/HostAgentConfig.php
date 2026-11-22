@@ -17,7 +17,6 @@ final class HostAgentConfig
         public readonly int $maxResponseBytes,
         public readonly bool $controlEnabled = false,
         public readonly int $controlLeaseMs = 15000,
-        public readonly int $modelLoadTimeoutMs = 180000,
     ) {
     }
 
@@ -39,7 +38,6 @@ final class HostAgentConfig
             (int) $value('agent_max_response_bytes', 65536),
             (bool) $value('agent_control_enabled', false),
             (int) $value('agent_control_lease_ms', 15000),
-            (int) $value('agent_model_load_timeout_ms', 180000),
         );
 
         if ($enabled) {
@@ -145,10 +143,6 @@ final class HostAgentConfig
 
         if ($this->controlLeaseMs < $this->timeoutMs + 2000) {
             throw new AgentException('agent_configuration_invalid', 'The host agent control lease must be at least the request timeout plus 2 seconds.', 422);
-        }
-
-        if ($this->modelLoadTimeoutMs < 10000 || $this->modelLoadTimeoutMs > 600000) {
-            throw new AgentException('agent_configuration_invalid', 'The host agent model load timeout must be between 10000 and 600000 ms.', 422);
         }
     }
 

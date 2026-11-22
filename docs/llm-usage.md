@@ -176,6 +176,31 @@ launchctl kickstart -k "gui/$(id -u)/com.nulaunchpad.llm-litellm"
 curl -fsS http://127.0.0.1:4000/health/readiness
 ```
 
+### Route a downloaded model from the Panel
+
+In **Launchpad services → LiteLLM → Models**, the **Downloaded but not routed**
+group has a **Route** action on each row. It opens a confirmation dialog with a
+model alias prefilled from the LM Studio model ID. Edit the alias if you want a
+shorter client-facing name, then confirm. Nothing is written until you confirm.
+
+NuLaunchpad uses LiteLLM's model-management API with the Management key:
+
+- If the alias does not exist, `POST /model/new` creates it with the upstream
+  `openai/<inventory id>`. The new route copies `api_base` from the single
+  existing local OpenAI-compatible route so LM Studio stays on its current
+  address. Upstream credentials are not copied.
+- If the alias already exists with one deployment, `POST /model/update` changes
+  only that deployment's upstream model. Its API base, key, and other settings
+  stay in place. This repairs an alias that points at an old or removed model.
+- If the alias has multiple deployments, or is declared in `config.yaml`, the
+  Panel refuses the write and explains where to change it. It does not guess
+  which load-balanced deployment to repoint.
+
+This requires database-backed LiteLLM model management
+(`STORE_MODEL_IN_DB=True`) and a management key with `/model/info`,
+`/model/new`, and `/model/update`. The alias list refreshes after the write, so
+routing coverage changes without a page reload.
+
 ## LM Studio: loading and unloading
 
 LiteLLM does not load anything. LM Studio decides what occupies memory.
@@ -190,12 +215,91 @@ entry and advertises `models.control`; an older agent or an older LM Studio
 build is reported in the UI instead of failing silently. Through the agent the
 load is asynchronous: the Panel gets an operation immediately, polls
 `GET /v1/operations/{id}` every two seconds, and refreshes the list when it
-finishes, so no proxy request waits for the model. Before queueing, it compares
-the model's size (from the LM Studio CLI index) with currently available host
-memory and refuses a load that cannot fit; the Models tab marks such rows
-**Won't fit in available memory**. `agent_model_load_timeout_ms`
-(180000 ms by default) bounds the agent's background load; keep the agent's
-`load_timeout_ms` a few seconds below it.
+finishes, so no proxy request waits for the model.
+
+Clicking **Load** on an agent-managed row first runs LM Studio's own
+`lms load --estimate-only` for the drafted context (or LM Studio's default when
+the field is blank). If the estimated total fits usable memory after
+`agent_model_memory_reserve_mb` (2048 MiB by default, kept free for macOS and
+other applications), the load is queued; the Panel passes an explicit bypass of
+the older file-size check because the LM Studio estimate is more accurate. If
+the estimate exceeds usable memory, the row shows a **Memory check** panel and
+nothing is queued until **Load anyway** is clicked. If the host agent cannot
+produce an estimate, the file-size check remains the fallback and can return
+`insufficient_memory`, which also offers **Load anyway**. The file-size badge
+remains a fast preflight: it compares the model file size only and ignores the
+KV cache, while the LM Studio estimate includes the drafted context. The
+**Load settings** dialog on each unloaded row holds the optional overrides:
+`context_length`, capped at the model's reported maximum; flash attention
+(LM Studio default, on, or off); `eval_batch_size` and `num_experts`; and KV
+cache placement (LM Studio default, GPU, or RAM). Blank fields and default
+choices are omitted from the request, so LM Studio applies its own defaults;
+set a field only when you want to override it. Each reaches LM Studio through
+the agent or directly. Keeping the KV cache on the CPU
+(`offload_kv_cache_to_gpu: false`) lowers GPU memory use at the cost of slower
+attention, but the file-size badge still compares only the model file size with
+usable memory.
+
+When exactly one model is loaded, every other downloaded row also has a
+**Swap** action. Swap runs the same LM Studio estimate for the target's drafted
+context, then queues one agent operation that unloads the current instance and
+loads the target. Because the unload happens first, the target is estimated
+against the memory the host would have then: current usable memory plus the
+loaded model's file size, capped at total memory minus the configured reserve.
+Using the file size accounts for the weights the unload frees without assuming
+the old model's KV cache. If the estimate is unavailable or the target is larger
+than that headroom, the row shows a **Memory check** panel and requires **Swap
+anyway**;
+nothing is queued until it is clicked. The swap is one operation ID: the Panel
+polls that single operation, and it reports failure if the unload fails or if
+the target cannot load after the unload. A failed target load leaves the host with
+no model, so the refreshed inventory shows the actual state. Swap needs a host
+agent with the `models.swap` capability and a service configured with both the
+`load` and `unload` actions; direct mode has no safe atomic swap.
+
+You can also run the same check without loading by using the row's **Estimate**
+action. It asks the host agent to run LM Studio's own `lms load --estimate-only`
+for the drafted context (or LM Studio's default context when the field is blank)
+and returns the estimated GPU and total memory, the context length LM Studio
+used, its confidence (often `LOW`), and its own message. The Panel compares the
+total with the same usable-memory figure and labels the result **LM Studio
+estimate**. The Load flow reuses that on-screen result until the drafted context
+changes. The estimate runs only when Load or Estimate is clicked, so the normal
+model list stays fast; the estimate requires the host agent because the CLI
+runs on the model host.
+
+### Smoke-test a loaded model
+
+Each **Loaded** row in the Models tab has a **Smoke test** button. One click
+sends a fixed, tiny chat prompt (`Reply with exactly: pong`, 32 output tokens)
+with a 20-second budget and reports the assistant reply, end-to-end latency,
+HTTP status, and the route used. The test never runs on page load or inventory
+refresh.
+
+Route selection is automatic:
+
+- If the model has a LiteLLM alias, the test calls
+  `/v1/chat/completions` through the first matching alias with the service's
+  stored LiteLLM key. This is the path client applications use and works while
+  LM Studio is agent-only on loopback.
+- If the model is not routed, the test calls LM Studio directly with
+  `lmstudio_base_url`. This requires the Panel itself to reach LM Studio; when
+  only the host agent can, the result says to route the model through LiteLLM
+  first.
+
+Probe failures are returned as displayable results rather than generic API
+errors. The panel shows the route, latency, and HTTP status, plus a specific
+message for a missing LiteLLM key, an invalid alias, a model the gateway or
+LM Studio cannot find (404), authentication (401/403), rate limiting (429), an
+upstream 5xx, a timeout, or an empty assistant reply. A 200 response with no
+visible assistant text usually means the model spent the token budget in
+reasoning output or its chat template needs attention.
+
+The host agent's own `models.load_timeout_ms` (180000 ms by default) bounds its
+background load and unload, and the Models tab shows that effective value. The
+Panel's `agent_model_load_timeout_ms` applies only to direct loads; a direct
+unload uses a fixed 15-second timeout. A timed-out load or unload reports its
+own message, so an unload is not described as still loading.
 
 Without an agent, the Panel calls LM Studio directly and holds the request open
 until the model is in memory. That path needs nginx

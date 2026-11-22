@@ -10,12 +10,32 @@ import (
 	"testing"
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 func fetch(t *testing.T, url string) ([]Model, string) {
 	t.Helper()
 
 	return NewSource().Fetch(context.Background(), config.ModelsConfig{URL: url, TimeoutMS: 1000})
+}
+
+func TestFetchSetsTheAgentUserAgent(t *testing.T) {
+	var header string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer server.Close()
+
+	models, message := fetch(t, server.URL+"/api/v0/models")
+
+	if message != "" || models == nil {
+		t.Fatalf("models = %v, message = %q", models, message)
+	}
+	if header != version.UserAgent {
+		t.Fatalf("user agent = %q, want %q", header, version.UserAgent)
+	}
 }
 
 func TestFetchRejectsInvalidTargetsWithoutARequest(t *testing.T) {
@@ -129,6 +149,51 @@ func TestFetchReturnsTwoHundredRealisticEntries(t *testing.T) {
 	}
 	if models[9].Quantization == nil || *models[9].Quantization != "Q4_K_M" {
 		t.Fatalf("quantization = %#v", models[9].Quantization)
+	}
+	if models[0].MaxContextLength == nil || *models[0].MaxContextLength != 32768 {
+		t.Fatalf("max context = %#v, want 32768", models[0].MaxContextLength)
+	}
+	if models[0].ContextLength != nil {
+		t.Fatalf("not-loaded context = %#v, want nil", models[0].ContextLength)
+	}
+	if models[9].ContextLength == nil || *models[9].ContextLength != 32768 {
+		t.Fatalf("loaded context = %#v, want 32768", models[9].ContextLength)
+	}
+}
+
+func TestFetchReportsContextLengths(t *testing.T) {
+	payload := `{"data":[
+		{"id":"loaded-instance","type":"llm","state":"loaded","max_context_length":131072,"loaded_context_length":8192,"loaded_instances":[{"config":{"context_length":32768}}]},
+		{"id":"loaded-fallback","type":"llm","state":"loaded","max_context_length":131072,"loaded_context_length":8192},
+		{"id":"not-loaded","type":"llm","state":"not-loaded","max_context_length":131072,"loaded_context_length":8192},
+		{"id":"unknown-context","type":"llm","state":"loaded"}
+	]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer server.Close()
+
+	models, message := fetch(t, server.URL+"/api/v0/models")
+	if message != "" {
+		t.Fatalf("message = %q", message)
+	}
+	if len(models) != 4 {
+		t.Fatalf("len(models) = %d", len(models))
+	}
+	if models[0].ContextLength == nil || *models[0].ContextLength != 32768 {
+		t.Fatalf("loaded instance context = %#v, want 32768", models[0].ContextLength)
+	}
+	if models[1].ContextLength == nil || *models[1].ContextLength != 8192 {
+		t.Fatalf("loaded context fallback = %#v, want 8192", models[1].ContextLength)
+	}
+	if models[2].ContextLength != nil {
+		t.Fatalf("not-loaded context = %#v, want nil", models[2].ContextLength)
+	}
+	if models[2].MaxContextLength == nil || *models[2].MaxContextLength != 131072 {
+		t.Fatalf("not-loaded max context = %#v, want 131072", models[2].MaxContextLength)
+	}
+	if models[3].MaxContextLength != nil || models[3].ContextLength != nil {
+		t.Fatalf("unknown context = %#v/%#v, want nil", models[3].MaxContextLength, models[3].ContextLength)
 	}
 }
 

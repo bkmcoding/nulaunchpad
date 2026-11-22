@@ -18,10 +18,13 @@ import type {
     LiteLlmCreateKeyResponse,
     LiteLlmDetailsResponse,
     LiteLlmKeysResponse,
+    LiteLlmModelAliasResult,
     LiteLlmModelMap,
     LmStudioControlResponse,
+    LmStudioEstimateResponse,
     LmStudioInventory,
     LmStudioOperation,
+    LmStudioSmokeResult,
     ServerListResponse,
 } from './types';
 
@@ -159,6 +162,19 @@ export async function getAdminLiteLlmModelMap(serviceId: number): Promise<LiteLl
     return data;
 }
 
+export async function upsertAdminLiteLlmModelAlias(
+    serviceId: number,
+    alias: string,
+    model: string
+): Promise<LiteLlmModelAliasResult> {
+    const { data } = await http.post<LiteLlmModelAliasResult>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/model-map`,
+        { alias, model }
+    );
+
+    return data;
+}
+
 export async function getAdminLmStudioModels(serviceId: number): Promise<LmStudioInventory> {
     const { data } = await http.get<LmStudioInventory>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models`
@@ -167,13 +183,61 @@ export async function getAdminLmStudioModels(serviceId: number): Promise<LmStudi
     return data;
 }
 
+export type LmStudioLoadOptions = {
+    contextLength?: number | null;
+    flashAttention?: boolean | null;
+    evalBatchSize?: number | null;
+    numExperts?: number | null;
+    offloadKvCacheToGpu?: boolean | null;
+};
+
+function lmStudioLoadOptionBody(options: LmStudioLoadOptions): Record<string, number | boolean> {
+    const {
+        contextLength = null,
+        flashAttention = null,
+        evalBatchSize = null,
+        numExperts = null,
+        offloadKvCacheToGpu = null,
+    } = options;
+
+    return {
+        ...(contextLength === null ? {} : { context_length: contextLength }),
+        ...(flashAttention === null ? {} : { flash_attention: flashAttention }),
+        ...(evalBatchSize === null ? {} : { eval_batch_size: evalBatchSize }),
+        ...(numExperts === null ? {} : { num_experts: numExperts }),
+        ...(offloadKvCacheToGpu === null ? {} : { offload_kv_cache_to_gpu: offloadKvCacheToGpu }),
+    };
+}
+
 export async function loadAdminLmStudioModel(
     serviceId: number,
-    model: string
+    model: string,
+    override = false,
+    options: LmStudioLoadOptions = {}
 ): Promise<LmStudioControlResponse> {
     const { data } = await http.post<LmStudioControlResponse>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/load`,
-        { model }
+        {
+            model,
+            override,
+            ...lmStudioLoadOptionBody(options),
+        }
+    );
+
+    return data;
+}
+
+export async function estimateAdminLmStudioModel(
+    serviceId: number,
+    model: string,
+    contextLength: number | null = null
+): Promise<LmStudioEstimateResponse> {
+    const { data } = await http.post<LmStudioEstimateResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/estimate`,
+        {
+            model,
+            ...(contextLength === null ? {} : { context_length: contextLength }),
+        }
     );
 
     return data;
@@ -186,6 +250,40 @@ export async function unloadAdminLmStudioModel(
     const { data } = await http.post<LmStudioControlResponse>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/unload`,
         { instance_id: instanceId }
+    );
+
+    return data;
+}
+
+export async function swapAdminLmStudioModel(
+    serviceId: number,
+    model: string,
+    instanceId: string,
+    options: LmStudioLoadOptions = {}
+): Promise<LmStudioControlResponse> {
+    const { data } = await http.post<LmStudioControlResponse>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/swap`,
+        {
+            model,
+            instance_id: instanceId,
+            ...lmStudioLoadOptionBody(options),
+        }
+    );
+
+    return data;
+}
+
+export async function smokeAdminLmStudioModel(
+    serviceId: number,
+    model: string,
+    alias: string | null = null
+): Promise<LmStudioSmokeResult> {
+    const { data } = await http.post<LmStudioSmokeResult>(
+        `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/smoke`,
+        {
+            model,
+            ...(alias === null ? {} : { alias }),
+        }
     );
 
     return data;

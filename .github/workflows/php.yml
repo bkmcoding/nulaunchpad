@@ -42,50 +42,10 @@ jobs:
           fi
           echo "Linted $count PHP file(s)."
 
-      - name: Run HMAC contract vectors
-        run: php tests/php/agent_hmac_vectors.php
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
 
-      - name: Run signer tests
-        run: php tests/php/agent_signer_test.php
-
-      - name: Run agent client tests
-        run: php tests/php/agent_client_test.php
-
-      - name: Run agent operation tests
-        run: php tests/php/agent_operation_test.php
-
-      - name: Run agent health tests
-        run: php tests/php/agent_health_test.php
-
-      - name: Run policy tests
-        run: php tests/php/policy.php
-
-      - name: Run controller health tests
-        run: php tests/php/controller_health_integration.php
-
-      - name: Run API key vault tests
-        run: php tests/php/api_key_vault_test.php
-
-      - name: Run admin agent runtime tests
-        run: php tests/php/admin_agent_runtime_test.php
-
-      - name: Run agent control cache tests
-        run: php tests/php/agent_control_cache_test.php
-
-      - name: Run LiteLLM details tests
-        run: php tests/php/litellm_test.php
-
-      - name: Run LiteLLM service mapping guard tests
-        run: php tests/php/litellm_service_mapping_guard_test.php
-
-      - name: Run data backup mapping guard tests
-        run: php tests/php/data_backup_mapping_guard_test.php
-
-      - name: Run data backup access-key tests
-        run: php tests/php/data_backup_access_keys_test.php
-
-      - name: Run LiteLLM key controller tests
-        run: php tests/php/litellm_key_controller_test.php
-
-      - name: Run Cloudflare access-key controller tests
-        run: php tests/php/access_key_controller_test.php
+      - name: Run PHP tests
+        run: npm run test:php

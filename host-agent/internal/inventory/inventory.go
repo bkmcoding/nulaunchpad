@@ -12,6 +12,7 @@ import (
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/health"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 const (
@@ -26,11 +27,22 @@ const (
 // Model is the allowlisted view of one LM Studio entry. Paths and the rest of
 // the upstream payload never leave the host.
 type Model struct {
-	ID           string  `json:"id"`
-	Type         string  `json:"type"`
-	State        string  `json:"state"`
-	Quantization *string `json:"quantization"`
-	SizeBytes    *int64  `json:"size_bytes,omitempty"`
+	ID               string  `json:"id"`
+	Type             string  `json:"type"`
+	State            string  `json:"state"`
+	Quantization     *string `json:"quantization"`
+	SizeBytes        *int64  `json:"size_bytes,omitempty"`
+	MaxContextLength *int64  `json:"max_context_length,omitempty"`
+	ContextLength    *int64  `json:"context_length,omitempty"`
+}
+
+// loadedInstance is the nested shape a loaded model carries. The v0 endpoint
+// reports loaded_context_length next to the entry, but some builds include
+// this v1 shape as well, so both are accepted.
+type loadedInstance struct {
+	Config struct {
+		ContextLength *int64 `json:"context_length"`
+	} `json:"config"`
 }
 
 type Source struct {
@@ -56,7 +68,7 @@ func (s Source) Fetch(ctx context.Context, target config.ModelsConfig) ([]Model,
 		return nil, "The LM Studio request could not be created."
 	}
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", "nulaunchpad-agent/0.2")
+	request.Header.Set("User-Agent", version.UserAgent)
 
 	client := s.Client
 	if client == nil {
@@ -99,10 +111,13 @@ func models(entries []json.RawMessage) []Model {
 
 	for _, raw := range entries {
 		var entry struct {
-			ID           *string `json:"id"`
-			Type         *string `json:"type"`
-			State        *string `json:"state"`
-			Quantization *string `json:"quantization"`
+			ID                  *string          `json:"id"`
+			Type                *string          `json:"type"`
+			State               *string          `json:"state"`
+			Quantization        *string          `json:"quantization"`
+			MaxContextLength    *int64           `json:"max_context_length"`
+			LoadedContextLength *int64           `json:"loaded_context_length"`
+			LoadedInstances     []loadedInstance `json:"loaded_instances"`
 		}
 		if err := json.Unmarshal(raw, &entry); err != nil || entry.ID == nil {
 			continue
@@ -118,12 +133,16 @@ func models(entries []json.RawMessage) []Model {
 		seen[id] = struct{}{}
 
 		model := Model{
-			ID:    id,
-			Type:  textOrDefault(entry.Type, 40, "unknown"),
-			State: textOrDefault(entry.State, 40, "unknown"),
+			ID:               id,
+			Type:             textOrDefault(entry.Type, 40, "unknown"),
+			State:            textOrDefault(entry.State, 40, "unknown"),
+			MaxContextLength: tokenCount(entry.MaxContextLength),
 		}
 		if quantization := text(entry.Quantization, 40); quantization != "" {
 			model.Quantization = &quantization
+		}
+		if strings.EqualFold(model.State, "loaded") {
+			model.ContextLength = loadedContextLength(entry.LoadedInstances, entry.LoadedContextLength)
 		}
 		result = append(result, model)
 
@@ -133,6 +152,29 @@ func models(entries []json.RawMessage) []Model {
 	}
 
 	return result
+}
+
+// tokenCount keeps a reported token count and drops zero or negative values,
+// which LM Studio uses to mean "not reported".
+func tokenCount(value *int64) *int64 {
+	if value == nil || *value <= 0 {
+		return nil
+	}
+	copied := *value
+
+	return &copied
+}
+
+// loadedContextLength prefers the loaded instance's own window and falls back
+// to the entry's loaded_context_length. A not-loaded model has neither.
+func loadedContextLength(instances []loadedInstance, fallback *int64) *int64 {
+	for _, instance := range instances {
+		if context := tokenCount(instance.Config.ContextLength); context != nil {
+			return context
+		}
+	}
+
+	return tokenCount(fallback)
 }
 
 func text(value *string, limit int) string {

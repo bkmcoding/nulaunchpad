@@ -549,6 +549,137 @@ func TestModelControlForwardsLoadAndUnload(t *testing.T) {
 	}
 }
 
+func TestModelSwapUnloadsBeforeLoading(t *testing.T) {
+	var paths []string
+	var bodies []map[string]any
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		paths = append(paths, r.URL.Path)
+		bodies = append(bodies, body)
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"instance_id":"local-tts","status":"loaded"}`))
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load", "unload"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	swap := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/swap", "550e8400-e29b-41d4-a716-446655440040", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a40", `{"model":"local-tts","instance_id":"local-llm","context_length":8192,"flash_attention":true}`)
+	if swap.StatusCode != http.StatusAccepted {
+		t.Fatalf("swap status = %d: %s", swap.StatusCode, readRaw(t, swap))
+	}
+	accepted := readJSON(t, swap)["operation"].(map[string]any)
+	if accepted["action"] != "swap" {
+		t.Fatalf("swap operation action = %#v", accepted["action"])
+	}
+	swapID := accepted["id"].(string)
+
+	terminal := waitForModelOperation(t, httpServer.URL, swapID, 3*time.Second)
+	if terminal["state"] != "succeeded" {
+		t.Fatalf("swap operation = %#v", terminal)
+	}
+	if len(paths) != 2 || paths[0] != "/api/v1/models/unload" || paths[1] != "/api/v1/models/load" {
+		t.Fatalf("swap upstream paths = %#v, want unload then load", paths)
+	}
+	if bodies[0]["instance_id"] != "local-llm" {
+		t.Fatalf("swap unload body = %#v", bodies[0])
+	}
+	if bodies[1]["model"] != "local-tts" ||
+		bodies[1]["context_length"] != float64(8192) ||
+		bodies[1]["flash_attention"] != true {
+		t.Fatalf("swap load body = %#v", bodies[1])
+	}
+}
+
+func TestModelSwapStopsWhenUnloadFails(t *testing.T) {
+	loaded := false
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/models/load" {
+			loaded = true
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load", "unload"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	swap := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/swap", "550e8400-e29b-41d4-a716-446655440041", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a41", `{"model":"local-tts","instance_id":"local-llm"}`)
+	if swap.StatusCode != http.StatusAccepted {
+		t.Fatalf("swap status = %d: %s", swap.StatusCode, readRaw(t, swap))
+	}
+	swapID := readJSON(t, swap)["operation"].(map[string]any)["id"].(string)
+
+	terminal := waitForModelOperation(t, httpServer.URL, swapID, 3*time.Second)
+	if terminal["state"] != "failed" {
+		t.Fatalf("swap operation = %#v", terminal)
+	}
+	if loaded {
+		t.Fatal("the target was loaded even though the current model did not unload")
+	}
+}
+
+func TestModelSwapRequiresBothControlActions(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	swap := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/swap", "550e8400-e29b-41d4-a716-446655440042", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a42", `{"model":"local-tts","instance_id":"local-llm"}`)
+	if swap.StatusCode != http.StatusForbidden {
+		t.Fatalf("swap without unload status = %d, want 403: %s", swap.StatusCode, readRaw(t, swap))
+	}
+}
+
 func TestModelControlRecordsALoadTimeout(t *testing.T) {
 	release := make(chan struct{})
 	backend := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -594,6 +725,224 @@ func TestModelControlRecordsALoadTimeout(t *testing.T) {
 	}
 	if terminal["message"] != inventory.LoadTimeoutMessage {
 		t.Fatalf("message = %#v, want the load timeout message", terminal["message"])
+	}
+}
+
+func TestModelControlRecordsAnUnloadTimeout(t *testing.T) {
+	release := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer backend.Close()
+	defer close(release)
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "unload"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 500},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	unload := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/unload", "550e8400-e29b-41d4-a716-446655440021", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a21", `{"instance_id":"local-llm"}`)
+	if unload.StatusCode != http.StatusAccepted {
+		t.Fatalf("unload status = %d: %s", unload.StatusCode, readRaw(t, unload))
+	}
+	unloadID := readJSON(t, unload)["operation"].(map[string]any)["id"].(string)
+
+	terminal := waitForModelOperation(t, httpServer.URL, unloadID, 3*time.Second)
+	if terminal["state"] != "failed" {
+		t.Fatalf("unload operation = %#v", terminal)
+	}
+	if terminal["error_code"] != "upstream_timeout" {
+		t.Fatalf("error code = %#v, want upstream_timeout", terminal["error_code"])
+	}
+	if terminal["message"] != inventory.UnloadTimeoutMessage {
+		t.Fatalf("message = %#v, want the unload timeout message", terminal["message"])
+	}
+}
+
+func TestModelControlPassesLoadOptions(t *testing.T) {
+	requests := make(chan map[string]any, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode load body: %v", err)
+		}
+		requests <- body
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"instance_id":"local-llm","status":"loaded"}`))
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	load := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440030", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a30", `{"model":"local-llm","context_length":32768,"flash_attention":true,"eval_batch_size":512,"num_experts":8,"offload_kv_cache_to_gpu":false}`)
+	if load.StatusCode != http.StatusAccepted {
+		t.Fatalf("load status = %d: %s", load.StatusCode, readRaw(t, load))
+	}
+	loadID := readJSON(t, load)["operation"].(map[string]any)["id"].(string)
+
+	terminal := waitForModelOperation(t, httpServer.URL, loadID, 3*time.Second)
+	if terminal["state"] != "succeeded" {
+		t.Fatalf("load operation = %#v", terminal)
+	}
+
+	select {
+	case body := <-requests:
+		if body["model"] != "local-llm" ||
+			body["context_length"] != float64(32768) ||
+			body["flash_attention"] != true ||
+			body["eval_batch_size"] != float64(512) ||
+			body["num_experts"] != float64(8) ||
+			body["offload_kv_cache_to_gpu"] != false {
+			t.Fatalf("upstream load body = %#v", body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the backend never saw the load request")
+	}
+}
+
+type estimateRunner struct {
+	name   string
+	args   []string
+	output []byte
+	err    error
+}
+
+func (r *estimateRunner) Output(context.Context, string, ...string) ([]byte, error) {
+	return r.output, r.err
+}
+
+func (r *estimateRunner) CombinedOutput(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.name = name
+	r.args = args
+
+	return r.output, r.err
+}
+
+func TestModelEstimateReturnsLMStudioResult(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "lms")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner := &estimateRunner{output: []byte("Model: local-llm\n" +
+		"Context Length: 32,768\n" +
+		"Estimated GPU Memory:   1.00 GiB\n" +
+		"Estimated Total Memory: 2.00 GiB\n" +
+		"Confidence: LOW\n" +
+		"Estimate: This model may be loaded based on your resource guardrails settings.\n")}
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models"},
+		Models:  &config.ModelsConfig{URL: "http://127.0.0.1:1/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	server.Inventory.LMSPath = binary
+	server.Inventory.Commands = runner
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	response := doSignedRequest(t, httpServer.URL, http.MethodPost, "/v1/services/lmstudio/models/estimate", "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a40", testNonce(t), `{"model":"local-llm","context_length":32768}`)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("estimate status = %d: %s", response.StatusCode, readRaw(t, response))
+	}
+	body := readJSON(t, response)
+	estimate, ok := body["estimate"].(map[string]any)
+	if !ok {
+		t.Fatalf("estimate response = %#v", body)
+	}
+	if estimate["total_memory_bytes"] != float64(2<<30) || estimate["gpu_memory_bytes"] != float64(1<<30) {
+		t.Fatalf("estimate memory = %#v", estimate)
+	}
+	if estimate["context_length"] != float64(32768) || estimate["confidence"] != "LOW" {
+		t.Fatalf("estimate = %#v", estimate)
+	}
+	if runner.name != binary || strings.Join(runner.args, " ") != "load --estimate-only --yes --context-length 32768 local-llm" {
+		t.Fatalf("estimate command = %q %#v", runner.name, runner.args)
+	}
+
+	invalid := doSignedRequest(t, httpServer.URL, http.MethodPost, "/v1/services/lmstudio/models/estimate", "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a41", testNonce(t), `{"model":"local-llm","context_length":0}`)
+	if invalid.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid estimate status = %d, want 422: %s", invalid.StatusCode, readRaw(t, invalid))
+	}
+}
+
+func TestModelControlRejectsInvalidLoadOptions(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"instance_id":"local-llm","status":"loaded"}`))
+	}))
+	defer backend.Close()
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	for index, body := range []string{
+		`{"model":"local-llm","context_length":0}`,
+		`{"model":"local-llm","context_length":10000001}`,
+		`{"model":"local-llm","eval_batch_size":0}`,
+		`{"model":"local-llm","num_experts":0}`,
+	} {
+		requestID := fmt.Sprintf("8f14e45f-ceea-467f-a8d3-1b1f0f0b7a3%d", index)
+		response := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440031", testNonce(t), requestID, body)
+		if response.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("body %s status = %d, want 422: %s", body, response.StatusCode, readRaw(t, response))
+		}
 	}
 }
 
@@ -828,7 +1177,7 @@ func TestModelsInventoryIsSignedAuditedAndAllowlisted(t *testing.T) {
 		Kind:    "http",
 		Actions: []string{"health", "models"},
 		Health:  &config.HealthConfig{URL: backend.URL, TimeoutMS: 1000},
-		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 5000},
 	}}}
 
 	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, auditor)
@@ -852,6 +1201,9 @@ func TestModelsInventoryIsSignedAuditedAndAllowlisted(t *testing.T) {
 	}
 	if body["service_id"] != "lmstudio" || body["message"] != nil {
 		t.Fatalf("body = %#v", body)
+	}
+	if body["load_timeout_ms"] != float64(5000) {
+		t.Fatalf("load timeout = %#v, want 5000", body["load_timeout_ms"])
 	}
 
 	models := body["models"].([]any)

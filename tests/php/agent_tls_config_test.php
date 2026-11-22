@@ -24,6 +24,7 @@ namespace {
     require __DIR__.'/../../src/Services/Agent/AgentException.php';
     require __DIR__.'/../../src/Services/Agent/AgentResponse.php';
     require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LmStudioLoadOptions.php';
     require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
     require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
     require __DIR__.'/../../src/Services/Agent/CurlAgentTransport.php';
@@ -41,7 +42,6 @@ namespace {
     use NuLaunchpad\Services\Agent\AgentException;
     use NuLaunchpad\Services\Agent\CurlAgentTransport;
     use NuLaunchpad\Services\Agent\HostAgentClient;
-    use NuLaunchpad\Services\Agent\HostAgentConfig;
     use NuLaunchpad\Services\LiteLlm\CurlLiteLlmTransport;
     use NuLaunchpad\Services\LiteLlm\LmStudioModelService;
     use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
@@ -114,11 +114,10 @@ namespace {
     function metricsClient(ExtensionSettingsRegistry $settings): HostAgentClient
     {
         $controller = new AgentMetricsController();
-        $config = HostAgentConfig::fromSettings($settings);
-        $method = new ReflectionMethod($controller, 'client');
+        $method = new ReflectionMethod($controller, 'connect');
         $method->setAccessible(true);
 
-        $client = $method->invoke($controller, $config);
+        $client = $method->invoke($controller, $settings);
 
         if (! $client instanceof HostAgentClient) {
             throw new RuntimeException('host metrics did not build a host agent client');
@@ -305,7 +304,7 @@ CONF);
         $client = metricsClient(configureAgent($baseUrl, $certFile, $pin));
         $metrics = $client->hostMetrics();
 
-        assertSame(50, $metrics['metrics']['memory']['available_bytes'] ?? null);
+        assertSame(34359738368, $metrics['metrics']['memory']['available_bytes'] ?? null);
     });
 
     test('curl accepts the configured self-signed CA and pin for model inventory', function () use ($baseUrl, $certFile, $pin): void {

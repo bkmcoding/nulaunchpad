@@ -131,6 +131,31 @@ func TestConfigAcceptsHTTPModelsInventory(t *testing.T) {
 	}
 }
 
+func TestConfigAdvertisesSwapOnlyWithLoadAndUnload(t *testing.T) {
+	cfg := validConfig()
+	cfg.Services[0].Actions = []string{"models", "load"}
+	cfg.Services[0].Models = &ModelsConfig{URL: "http://127.0.0.1:1234/api/v0/models"}
+
+	if hasCapability(cfg.Capabilities(), "models.swap") {
+		t.Fatalf("load without unload advertised models.swap: %v", cfg.Capabilities())
+	}
+
+	cfg.Services[0].Actions = []string{"models", "load", "unload"}
+	if !hasCapability(cfg.Capabilities(), "models.swap") {
+		t.Fatalf("load and unload did not advertise models.swap: %v", cfg.Capabilities())
+	}
+}
+
+func hasCapability(capabilities []string, want string) bool {
+	for _, capability := range capabilities {
+		if capability == want {
+			return true
+		}
+	}
+
+	return false
+}
+
 func TestExampleConfigValidates(t *testing.T) {
 	cfg, err := Load(filepath.Join("..", "..", "config.example.toml"))
 	if err != nil {

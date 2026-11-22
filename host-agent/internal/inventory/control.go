@@ -16,6 +16,7 @@ import (
 
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/health"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/version"
 )
 
 const (
@@ -30,6 +31,21 @@ const (
 // upstream_timeout instead of an unreachable-server error.
 const LoadTimeoutMessage = "LM Studio did not answer before the load timeout. The model may still be loading."
 
+// UnloadTimeoutMessage is the equivalent message for an unload that did not
+// finish in time. Keeping it separate avoids telling an administrator that a
+// model may still be loading when they asked to unload it.
+const UnloadTimeoutMessage = "LM Studio did not answer before the unload timeout. The model may still be loaded."
+
+// LoadOptions carries the optional LM Studio load settings a caller may pass
+// through. Each setting is omitted from the upstream body when unset.
+type LoadOptions struct {
+	ContextLength       *int64
+	FlashAttention      *bool
+	EvalBatchSize       *int64
+	NumExperts          *int64
+	OffloadKVCacheToGPU *bool
+}
+
 // ControlResult is the allowlisted view of an LM Studio load or unload
 // response. Only identifiers, state, and load duration leave the host.
 type ControlResult struct {
@@ -42,14 +58,31 @@ type ControlResult struct {
 // Load asks LM Studio to load one model into memory. The identifier travels in
 // the JSON body, never in the URL, so the request cannot address another host
 // or path.
-func (s Source) Load(ctx context.Context, target config.ModelsConfig, model string) (ControlResult, string) {
+func (s Source) Load(ctx context.Context, target config.ModelsConfig, model string, options LoadOptions) (ControlResult, string) {
 	model = Identifier(model)
 	if model == "" {
 		return ControlResult{}, "The model identifier is not valid."
 	}
 
-	payload := map[string]string{"model": model}
-	status, instanceID, loadTime, message := s.post(ctx, target, loadPath, payload)
+	payload := map[string]any{"model": model}
+	if options.ContextLength != nil {
+		payload["context_length"] = *options.ContextLength
+	}
+	if options.FlashAttention != nil {
+		payload["flash_attention"] = *options.FlashAttention
+	}
+	if options.EvalBatchSize != nil {
+		payload["eval_batch_size"] = *options.EvalBatchSize
+	}
+	if options.NumExperts != nil {
+		payload["num_experts"] = *options.NumExperts
+	}
+	if options.OffloadKVCacheToGPU != nil {
+		payload["offload_kv_cache_to_gpu"] = *options.OffloadKVCacheToGPU
+	}
+	status, instanceID, loadTime, message := s.post(
+		ctx, target, loadPath, payload, target.EffectiveLoadTimeoutMS(), LoadTimeoutMessage,
+	)
 	if message != "" {
 		return ControlResult{}, message
 	}
@@ -65,15 +98,19 @@ func (s Source) Load(ctx context.Context, target config.ModelsConfig, model stri
 	}, ""
 }
 
-// Unload asks LM Studio to remove one loaded instance from memory.
+// Unload asks LM Studio to remove one loaded instance from memory. It shares
+// the service's model load timeout because there is no separate unload
+// setting; only the timeout message differs.
 func (s Source) Unload(ctx context.Context, target config.ModelsConfig, instanceID string) (ControlResult, string) {
 	instanceID = Identifier(instanceID)
 	if instanceID == "" {
 		return ControlResult{}, "The instance identifier is not valid."
 	}
 
-	payload := map[string]string{"instance_id": instanceID}
-	status, returnedInstance, _, message := s.post(ctx, target, unloadPath, payload)
+	payload := map[string]any{"instance_id": instanceID}
+	status, returnedInstance, _, message := s.post(
+		ctx, target, unloadPath, payload, target.EffectiveLoadTimeoutMS(), UnloadTimeoutMessage,
+	)
 	if message != "" {
 		return ControlResult{}, message
 	}
@@ -96,7 +133,9 @@ func (s Source) post(
 	ctx context.Context,
 	target config.ModelsConfig,
 	path string,
-	payload map[string]string,
+	payload map[string]any,
+	timeoutMS int,
+	timeoutMessage string,
 ) (string, string, *float64, string) {
 	origin, ok := origins(target)
 	if !ok {
@@ -114,19 +153,19 @@ func (s Source) post(
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", "nulaunchpad-agent/0.5.1")
+	request.Header.Set("User-Agent", version.UserAgent)
 
 	client := s.Client
 	if client == nil {
 		client = health.NewHTTPClient()
 	}
 
-	clone := controlClient(client, time.Duration(target.EffectiveLoadTimeoutMS())*time.Millisecond)
+	clone := controlClient(client, time.Duration(timeoutMS)*time.Millisecond)
 
 	response, err := clone.Do(request)
 	if err != nil {
-		if loadTimedOut(ctx, err) {
-			return "", "", nil, LoadTimeoutMessage
+		if controlTimedOut(ctx, err) {
+			return "", "", nil, timeoutMessage
 		}
 
 		return "", "", nil, "The LM Studio server could not be reached."
@@ -190,10 +229,10 @@ func (s Source) post(
 	return status, instanceID, decoded.LoadTimeSeconds, ""
 }
 
-// controlClient gives model loads their full configured timeout. The shared
-// health transport has a 5s response-header timeout for fast probes; LM Studio
-// does not send load response headers until the model is in memory, which can
-// take longer than that even for a model that fits.
+// controlClient gives model control requests their full configured timeout.
+// The shared health transport has a 5s response-header timeout for fast probes;
+// LM Studio does not send load response headers until the model is in memory,
+// which can take longer than that even for a model that fits.
 func controlClient(base *http.Client, timeout time.Duration) *http.Client {
 	clone := *base
 	clone.Timeout = timeout
@@ -207,10 +246,10 @@ func controlClient(base *http.Client, timeout time.Duration) *http.Client {
 	return &clone
 }
 
-// loadTimedOut reports whether err means LM Studio accepted the request but
-// did not finish before the load timeout. A timeout while dialing never
-// reached the server, so it stays an unreachable-server error.
-func loadTimedOut(ctx context.Context, err error) bool {
+// controlTimedOut reports whether err means LM Studio accepted the request
+// but did not finish before the load or unload timeout. A timeout while
+// dialing never reached the server, so it stays an unreachable-server error.
+func controlTimedOut(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return true
 	}

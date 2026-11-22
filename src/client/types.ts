@@ -216,17 +216,26 @@ export interface LiteLlmModelMap {
     models: LiteLlmModelMapEntry[];
 }
 
+export interface LiteLlmModelAliasResult {
+    alias: string;
+    upstream: string;
+    action: 'created' | 'updated' | 'unchanged';
+}
+
 export interface LmStudioModel {
     id: string;
     type: string;
     state: string;
     quantization: string | null;
     size_bytes: number | null;
+    max_context_length?: number | null;
+    context_length?: number | null;
 }
 
 export interface LmStudioInventory {
     message: string | null;
     models: LmStudioModel[];
+    load_timeout_ms?: number | null;
 }
 
 export interface LmStudioModelControl {
@@ -248,7 +257,7 @@ export type LmStudioOperationState =
 export interface LmStudioOperation {
     id: string;
     service_id: string;
-    action: 'load' | 'unload';
+    action: 'load' | 'unload' | 'swap';
     state: LmStudioOperationState;
     accepted_at: string;
     started_at: string | null;
@@ -261,6 +270,32 @@ export interface LmStudioControlResponse {
     operation: LmStudioOperation | null;
     result: LmStudioModelControl | null;
 }
+
+export interface LmStudioSmokeResult {
+    ok: boolean;
+    route: 'litellm' | 'lmstudio';
+    model: string;
+    alias: string | null;
+    prompt: string;
+    response: string | null;
+    latency_ms: number | null;
+    http_status: number | null;
+    error_code: string | null;
+    error: string | null;
+}
+
+export interface LmStudioEstimate {
+    model: string;
+    context_length?: number | null;
+    gpu_memory_bytes?: number | null;
+    total_memory_bytes: number;
+    confidence?: string | null;
+    message?: string | null;
+}
+
+export type LmStudioEstimateResponse =
+    | { estimate: LmStudioEstimate; message: null }
+    | { estimate: null; message: string };
 
 export interface HostMetrics {
     cpu: {
@@ -282,6 +317,10 @@ export interface HostMetrics {
 
 export interface HostMetricsResponse {
     metrics: HostMetrics;
+    model_load: {
+        memory_reserve_bytes: number;
+        usable_memory_bytes: number | null;
+    };
 }
 
 export interface LmStudioRoutedModel {

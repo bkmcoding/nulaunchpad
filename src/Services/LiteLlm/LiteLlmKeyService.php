@@ -206,32 +206,149 @@ final class LiteLlmKeyService
             return $this->modelMapResult($config['message'], []);
         }
 
-        $response = $this->transport->request(
-            'GET',
-            $config['base'],
-            '/model/info',
-            $config['key'],
+        $result = $this->readModelInfo($config);
+
+        return $this->modelMapResult(
+            $result['message'],
+            $result['message'] === null ? $this->modelMapEntries($result['entries']) : [],
         );
+    }
 
-        if ($response->error !== null || $response->status === 0) {
-            return $this->modelMapResult('The LiteLLM gateway could not be reached.', []);
-        }
+    /**
+     * Create a LiteLLM model alias for a downloaded model, or repair an
+     * existing alias that points somewhere else. An existing alias is updated
+     * in place so its provider connection settings and metadata are preserved.
+     * New aliases copy the API base from the single local OpenAI-compatible
+     * route already present in LiteLLM.
+     *
+     * @return array{alias: string, upstream: string, action: 'created'|'updated'|'unchanged'}
+     */
+    public function upsertModelAlias(
+        string $alias,
+        string $model,
+        ExtensionSettingsRegistry $settings,
+    ): array {
+        $alias = trim($alias);
+        $model = trim($model);
 
-        if ($response->status !== 200) {
-            return $this->modelMapResult(
-                $this->managementFailureMessage($response->status),
-                [],
+        if (strlen($alias) > 120 || preg_match('~^[A-Za-z0-9][A-Za-z0-9._:/-]*$~', $alias) !== 1) {
+            throw new LiteLlmKeyException(
+                'invalid_alias',
+                'Use a model alias that starts with a letter or number and contains only letters, numbers, dots, colons, slashes, hyphens, or underscores.',
+                422,
             );
         }
 
-        $decoded = json_decode($response->body, true);
-        $entries = is_array($decoded) ? ($decoded['data'] ?? null) : null;
-
-        if (! is_array($entries)) {
-            return $this->modelMapResult('LiteLLM returned an invalid model map.', []);
+        if ($model === '' || strlen($model) > 200 || preg_match('/[\x00-\x1F\x7F]/', $model) === 1) {
+            throw new LiteLlmKeyException(
+                'invalid_model',
+                'Choose a valid downloaded model identifier.',
+                422,
+            );
         }
 
-        return $this->modelMapResult(null, $this->modelMapEntries($entries));
+        $config = $this->configuration($settings);
+        if ($config['message'] !== null) {
+            throw new LiteLlmKeyException('key_management_unavailable', $config['message'], 422);
+        }
+
+        $info = $this->readModelInfo($config);
+        if ($info['message'] !== null) {
+            throw new LiteLlmKeyException('model_management_unavailable', $info['message'], 422);
+        }
+
+        $target = 'openai/'.$model;
+        $matches = [];
+
+        foreach ($info['entries'] as $entry) {
+            if (! is_array($entry) || ($entry['model_name'] ?? null) !== $alias) {
+                continue;
+            }
+
+            $matches[] = $entry;
+        }
+
+        if ($matches !== []) {
+            foreach ($matches as $entry) {
+                $params = $entry['litellm_params'] ?? null;
+                $upstream = is_array($params) ? $this->modelMapText($params['model'] ?? null, 200) : null;
+
+                if ($upstream !== null && $this->upstreamMatches($upstream, $model)) {
+                    return [
+                        'alias' => $alias,
+                        'upstream' => $upstream,
+                        'action' => 'unchanged',
+                    ];
+                }
+            }
+
+            if (count($matches) !== 1) {
+                throw new LiteLlmKeyException(
+                    'ambiguous_alias',
+                    'That alias has more than one LiteLLM deployment. Edit it in the LiteLLM Admin UI so this action cannot repoint a load-balanced group.',
+                    409,
+                );
+            }
+
+            $modelId = $this->modelInfoId($matches[0]);
+            if ($modelId === null) {
+                throw new LiteLlmKeyException(
+                    'model_config_managed',
+                    'That alias is defined in LiteLLM\'s config.yaml and cannot be edited here. Change the model in the LiteLLM config and restart it.',
+                    422,
+                );
+            }
+
+            $response = $this->transport->request(
+                'POST',
+                $config['base'],
+                '/model/update',
+                $config['key'],
+                [
+                    'model_info' => ['id' => $modelId],
+                    'litellm_params' => ['model' => $target],
+                ],
+            );
+
+            $this->assertModelWrite($response, 'update_failed');
+
+            return [
+                'alias' => $alias,
+                'upstream' => $target,
+                'action' => 'updated',
+            ];
+        }
+
+        $apiBase = $this->localModelApiBase($info['entries']);
+        if ($apiBase === null) {
+            throw new LiteLlmKeyException(
+                'route_template_unavailable',
+                'LiteLLM has no single existing local OpenAI-compatible route to copy the API base from. Add one model route in LiteLLM first, then retry.',
+                422,
+            );
+        }
+
+        $response = $this->transport->request(
+            'POST',
+            $config['base'],
+            '/model/new',
+            $config['key'],
+            [
+                'model_name' => $alias,
+                'litellm_params' => [
+                    'model' => $target,
+                    'api_base' => $apiBase,
+                ],
+            ],
+        );
+
+        $this->assertModelWrite($response, 'create_failed');
+
+        return [
+            'alias' => $alias,
+            'upstream' => $target,
+            'action' => 'created',
+        ];
     }
 
     public function aliasPrefix(int $serviceId): string
@@ -291,6 +408,184 @@ final class LiteLlmKeyService
             'configured' => true,
             'message' => null,
         ];
+    }
+
+    /**
+     * @param array{base: string, key: string} $config
+     * @return array{message: string|null, entries: list<mixed>}
+     */
+    private function readModelInfo(array $config): array
+    {
+        $response = $this->transport->request(
+            'GET',
+            $config['base'],
+            '/model/info',
+            $config['key'],
+        );
+
+        if ($response->error !== null || $response->status === 0) {
+            return ['message' => 'The LiteLLM gateway could not be reached.', 'entries' => []];
+        }
+
+        if ($response->status !== 200) {
+            return [
+                'message' => $this->managementFailureMessage($response->status),
+                'entries' => [],
+            ];
+        }
+
+        $decoded = json_decode($response->body, true);
+        $entries = is_array($decoded) ? ($decoded['data'] ?? null) : null;
+
+        if (! is_array($entries)) {
+            return ['message' => 'LiteLLM returned an invalid model map.', 'entries' => []];
+        }
+
+        return ['message' => null, 'entries' => array_values($entries)];
+    }
+
+    private function assertModelWrite(LiteLlmResponse $response, string $prefix): void
+    {
+        if ($response->error !== null || $response->status === 0) {
+            throw new LiteLlmKeyException(
+                'gateway_unreachable',
+                'The LiteLLM gateway could not be reached.',
+                502,
+            );
+        }
+
+        if ($response->status >= 200 && $response->status < 300) {
+            return;
+        }
+
+        $body = strtolower($response->body);
+        if (str_contains($body, 'store_model_in_db') || str_contains($body, 'no db connected')) {
+            throw new LiteLlmKeyException(
+                'model_management_unavailable',
+                'LiteLLM model management needs database-backed models. Set STORE_MODEL_IN_DB=True and restart LiteLLM, then retry.',
+                422,
+            );
+        }
+
+        if (($response->status === 400 || $response->status === 422)
+            && str_contains($body, 'config')) {
+            throw new LiteLlmKeyException(
+                'model_config_managed',
+                'That model is defined in LiteLLM\'s config.yaml and cannot be edited here. Change the model in the LiteLLM config and restart it.',
+                422,
+            );
+        }
+
+        throw $this->modelFailure($prefix, $response->status);
+    }
+
+    private function modelFailure(string $prefix, int $status): LiteLlmKeyException
+    {
+        if ($status === 401 || $status === 403) {
+            return new LiteLlmKeyException(
+                'model_management_forbidden',
+                'LiteLLM rejected the management key or it lacks model-management permission. Use a Management-type key owned by a proxy_admin user.',
+                422,
+            );
+        }
+
+        if ($status === 404 || $status === 405) {
+            return new LiteLlmKeyException(
+                'model_management_unavailable',
+                'LiteLLM model management is unavailable. Use a database-backed LiteLLM deployment with STORE_MODEL_IN_DB enabled.',
+                422,
+            );
+        }
+
+        if ($status === 429) {
+            return new LiteLlmKeyException(
+                'model_management_rate_limited',
+                'LiteLLM is rate limiting model-management requests. Try again later.',
+                422,
+            );
+        }
+
+        if ($status >= 500) {
+            return new LiteLlmKeyException(
+                'gateway_error',
+                'LiteLLM returned a server error while changing the model route.',
+                502,
+            );
+        }
+
+        return new LiteLlmKeyException(
+            $prefix,
+            'LiteLLM rejected the model-routing request. Check the alias and model ID, then retry.',
+            422,
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     */
+    private function modelInfoId(array $entry): ?string
+    {
+        $info = $entry['model_info'] ?? null;
+        $id = is_array($info) ? ($info['id'] ?? null) : null;
+
+        return is_string($id) && trim($id) !== '' ? trim($id) : null;
+    }
+
+    /**
+     * @param list<mixed> $entries
+     */
+    private function localModelApiBase(array $entries): ?string
+    {
+        $bases = [];
+
+        foreach ($entries as $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+
+            $params = $entry['litellm_params'] ?? null;
+            if (! is_array($params)) {
+                continue;
+            }
+
+            $upstream = $this->modelMapText($params['model'] ?? null, 200);
+            if ($upstream === null || preg_match('~^(?:openai|lm_studio)/~i', $upstream) !== 1) {
+                continue;
+            }
+
+            $base = $params['api_base'] ?? null;
+            if (! is_string($base)) {
+                continue;
+            }
+
+            $base = trim($base);
+            if ($base === ''
+                || strlen($base) > 2048
+                || preg_match('/[\x00-\x1F\x7F]/', $base) === 1
+                || preg_match('~^https?://~i', $base) !== 1) {
+                continue;
+            }
+
+            $bases[$base] = true;
+        }
+
+        return count($bases) === 1 ? array_key_first($bases) : null;
+    }
+
+    private function upstreamMatches(string $upstream, string $model): bool
+    {
+        if ($upstream === $model) {
+            return true;
+        }
+
+        foreach (['openai/', 'lm_studio/'] as $prefix) {
+            if (str_starts_with($upstream, $prefix)
+                && substr($upstream, strlen($prefix)) === $model) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function failure(string $prefix, int $status): LiteLlmKeyException

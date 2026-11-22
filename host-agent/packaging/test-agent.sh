@@ -22,7 +22,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
     printf 'test-agent.sh: run as the service user, not root\n' >&2
     exit 1
 }
-for command in go openssl curl launchctl plutil lsof; do
+for command in go openssl curl launchctl perl plutil lsof; do
     command -v "$command" >/dev/null 2>&1 || {
         printf 'test-agent.sh: missing required command: %s\n' "$command" >&2
         exit 1
@@ -196,10 +196,18 @@ done
 }
 
 printf 'Installing agent through packaging/install-agent.sh...\n'
-HOME="$TEST_HOME" "$ROOT/packaging/install-agent.sh" \
+if ! HOME="$TEST_HOME" "$ROOT/packaging/install-agent.sh" \
     --binary "$TEST_ROOT/nulaunchpad-agent" \
     --config "$TEST_ROOT/config.toml" \
-    --label "$LABEL"
+    --label "$LABEL" >"$TEST_ROOT/install.log" 2>&1; then
+    cat "$TEST_ROOT/install.log" >&2
+    exit 1
+fi
+if ! grep -q 'Verified signed /v1/host' "$TEST_ROOT/install.log"; then
+    printf 'test-agent.sh: installer did not run the signed host check\n' >&2
+    cat "$TEST_ROOT/install.log" >&2
+    exit 1
+fi
 
 printf 'Checking the installer refuses the installed config as its source...\n'
 if HOME="$TEST_HOME" "$ROOT/packaging/install-agent.sh" \
@@ -215,6 +223,35 @@ if ! grep -q 'installed config' "$TEST_ROOT/reject.log"; then
 fi
 if ! launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
     printf 'test-agent.sh: rejected reinstall stopped the running agent\n' >&2
+    exit 1
+fi
+
+printf 'Checking the installer rejects an invalid replacement before stopping the agent...\n'
+cp "$TEST_ROOT/config.toml" "$TEST_ROOT/bad-config.toml"
+perl -pi -e "s/^listen = .*/listen = \"0.0.0.0:$AGENT_PORT\"/" "$TEST_ROOT/bad-config.toml"
+if HOME="$TEST_HOME" "$ROOT/packaging/install-agent.sh" \
+    --binary "$TEST_ROOT/nulaunchpad-agent" \
+    --config "$TEST_ROOT/bad-config.toml" \
+    --label "$LABEL" >"$TEST_ROOT/bad-config.log" 2>&1; then
+    printf 'test-agent.sh: installer accepted an invalid replacement config\n' >&2
+    exit 1
+fi
+if ! grep -q 'rejected the configuration' "$TEST_ROOT/bad-config.log"; then
+    printf 'test-agent.sh: installer did not report the invalid replacement config\n' >&2
+    exit 1
+fi
+if ! launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    printf 'test-agent.sh: invalid replacement config stopped the running agent\n' >&2
+    exit 1
+fi
+code=$(curl -sS --cacert "$AGENT_HOME/certs/agent.crt" -o /dev/null \
+    -w '%{http_code}' "https://127.0.0.1:$AGENT_PORT/v1/host" 2>/dev/null || true)
+if [ "$code" != "401" ]; then
+    printf 'test-agent.sh: running agent stopped serving after invalid config (http %s)\n' "$code" >&2
+    exit 1
+fi
+if ! cmp -s "$AGENT_HOME/bin/nulaunchpad-agent" "$TEST_ROOT/nulaunchpad-agent"; then
+    printf 'test-agent.sh: invalid replacement config changed the installed binary\n' >&2
     exit 1
 fi
 
@@ -255,5 +292,90 @@ printf 'Exercising signed read-only endpoints...\n'
     -http-service smoke-http \
     -launchd-service smoke-launchd \
     -models-service smoke-models
+
+printf 'Checking automatic rollback after a failed signed /v1/host check...\n'
+cat > "$TEST_ROOT/failing-agent" <<'EOF'
+#!/bin/sh
+case " $* " in
+    *" -validate-config "*) exit 0 ;;
+esac
+exit 1
+EOF
+chmod 700 "$TEST_ROOT/failing-agent"
+
+if HOME="$TEST_HOME" "$ROOT/packaging/install-agent.sh" \
+    --binary "$TEST_ROOT/failing-agent" \
+    --config "$TEST_ROOT/config.toml" \
+    --label "$LABEL" >"$TEST_ROOT/rollback.log" 2>&1; then
+    printf 'test-agent.sh: installer accepted a replacement that failed verification\n' >&2
+    exit 1
+fi
+if ! grep -q 'signed /v1/host verification failed' "$TEST_ROOT/rollback.log"; then
+    printf 'test-agent.sh: installer did not report the signed host verification failure\n' >&2
+    exit 1
+fi
+if ! grep -q 'rollback restored the previous agent' "$TEST_ROOT/rollback.log"; then
+    printf 'test-agent.sh: installer did not report a completed rollback\n' >&2
+    cat "$TEST_ROOT/rollback.log" >&2
+    exit 1
+fi
+if ! cmp -s "$AGENT_HOME/bin/nulaunchpad-agent" "$TEST_ROOT/nulaunchpad-agent"; then
+    printf 'test-agent.sh: rollback did not restore the previous binary\n' >&2
+    exit 1
+fi
+if ! cmp -s "$AGENT_HOME/config.toml" "$TEST_ROOT/config.toml"; then
+    printf 'test-agent.sh: rollback did not restore the previous config\n' >&2
+    exit 1
+fi
+
+i=0
+while [ "$i" -lt 40 ]; do
+    code=$(curl -sS --cacert "$AGENT_HOME/certs/agent.crt" -o /dev/null \
+        -w '%{http_code}' "https://127.0.0.1:$AGENT_PORT/v1/host" 2>/dev/null || true)
+    if [ "$code" = "401" ]; then
+        break
+    fi
+    i=$((i + 1))
+    sleep 0.25
+done
+[ "$i" -lt 40 ] || {
+    printf 'test-agent.sh: rolled-back agent did not start\n' >&2
+    exit 1
+}
+
+"$TEST_ROOT/smoke" \
+    -base "https://127.0.0.1:$AGENT_PORT" \
+    -ca "$AGENT_HOME/certs/agent.crt" \
+    -key-id nlp-smoke-1 \
+    -secret-file "$AGENT_HOME/keys/nlp-smoke-1" \
+    -http-service smoke-http \
+    -launchd-service smoke-launchd \
+    -models-service smoke-models
+printf 'Rollback smoke: OK\n'
+
+printf 'Checking --no-start leaves the running agent untouched...\n'
+before_pid=$(launchctl print "$DOMAIN/$LABEL" | awk '/pid =/ {print $3; exit}')
+if [ -z "$before_pid" ]; then
+    printf 'test-agent.sh: could not read the running agent PID\n' >&2
+    exit 1
+fi
+if ! HOME="$TEST_HOME" "$ROOT/packaging/install-agent.sh" \
+    --binary "$TEST_ROOT/nulaunchpad-agent" \
+    --config "$TEST_ROOT/config.toml" \
+    --label "$LABEL" \
+    --no-start >"$TEST_ROOT/no-start.log" 2>&1; then
+    cat "$TEST_ROOT/no-start.log" >&2
+    exit 1
+fi
+if ! grep -q 'Skipped launchctl bootstrap' "$TEST_ROOT/no-start.log"; then
+    printf 'test-agent.sh: --no-start did not report the skipped bootstrap\n' >&2
+    exit 1
+fi
+after_pid=$(launchctl print "$DOMAIN/$LABEL" | awk '/pid =/ {print $3; exit}')
+if [ "$before_pid" != "$after_pid" ]; then
+    printf 'test-agent.sh: --no-start restarted the running agent (%s -> %s)\n' "$before_pid" "$after_pid" >&2
+    exit 1
+fi
+printf 'No-start smoke: OK\n'
 
 printf 'Install smoke test: OK\n'

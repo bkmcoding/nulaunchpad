@@ -48,8 +48,8 @@ $bodies = [
         'metrics' => [
             'cpu' => ['usage_percent' => 1.0, 'load_average' => [1.0, 1.0, 1.0]],
             'memory' => [
-                'total_bytes' => 100,
-                'available_bytes' => 50,
+                'total_bytes' => 68719476736,
+                'available_bytes' => 34359738368,
                 'swap_used_bytes' => 0,
                 'pressure' => 'normal',
             ],

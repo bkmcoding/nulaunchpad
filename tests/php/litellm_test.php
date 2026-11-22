@@ -24,13 +24,27 @@ namespace Illuminate\Support\Facades {
 namespace Illuminate\Http {
     final class Request
     {
-        public function __construct(private readonly ?object $user)
-        {
+        /** @param array<string, mixed> $validated */
+        public function __construct(
+            private readonly ?object $user,
+            private readonly array $validated = [],
+        ) {
         }
 
         public function user(): ?object
         {
             return $this->user;
+        }
+
+        /** @var array<string, mixed> */
+        public array $rules = [];
+
+        /** @param array<string, mixed> $rules */
+        public function validate(array $rules): array
+        {
+            $this->rules = $rules;
+
+            return $this->validated;
         }
     }
 
@@ -105,23 +119,37 @@ namespace {
     require __DIR__.'/../../src/Services/ApiKeyVault.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmResponse.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmTransport.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LmStudioLoadOptions.php';
     require __DIR__.'/../../src/Services/LiteLlm/LmStudioTransport.php';
     require __DIR__.'/../../src/Services/LiteLlm/CurlLiteLlmTransport.php';
     require __DIR__.'/../../src/Services/Agent/AgentException.php';
     require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
     require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
+    require __DIR__.'/../../src/Services/Agent/AgentResponse.php';
+    require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
+    require __DIR__.'/../../src/Services/Agent/HostAgentSigner.php';
+    require __DIR__.'/../../src/Services/Agent/HostAgentConfig.php';
+    require __DIR__.'/../../src/Services/Agent/CurlAgentTransport.php';
+    require __DIR__.'/../../src/Services/Agent/HostAgentClient.php';
     require __DIR__.'/../../src/Services/LiteLlm/HttpUrl.php';
     require __DIR__.'/../../src/Services/LiteLlm/LmStudioModelService.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyException.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmGatewayService.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmKeyService.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LmStudioSmokeService.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LiteLlmController.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LiteLlmModelMapController.php';
     require __DIR__.'/../../src/Http/Controllers/Admin/LmStudioModelsController.php';
+    require __DIR__.'/../../src/Http/Controllers/Admin/LmStudioModelControlController.php';
+    require __DIR__.'/../../src/Http/Controllers/Admin/LmStudioSmokeController.php';
+    require __DIR__.'/../../src/Http/Controllers/Admin/AgentMetricsController.php';
 
+    use NuLaunchpad\Http\Controllers\Admin\AgentMetricsController;
     use NuLaunchpad\Http\Controllers\Admin\LiteLlmController;
     use NuLaunchpad\Http\Controllers\Admin\LiteLlmModelMapController;
+    use NuLaunchpad\Http\Controllers\Admin\LmStudioModelControlController;
     use NuLaunchpad\Http\Controllers\Admin\LmStudioModelsController;
+    use NuLaunchpad\Http\Controllers\Admin\LmStudioSmokeController;
     use NuLaunchpad\Models\LaunchpadService;
     use NuLaunchpad\Services\Agent\AgentException;
     use NuLaunchpad\Services\Agent\AgentOperation;
@@ -130,7 +158,9 @@ namespace {
     use NuLaunchpad\Services\LiteLlm\LiteLlmGatewayService;
     use NuLaunchpad\Services\LiteLlm\LiteLlmKeyException;
     use NuLaunchpad\Services\LiteLlm\LiteLlmKeyService;
+    use NuLaunchpad\Services\LiteLlm\LmStudioLoadOptions;
     use NuLaunchpad\Services\LiteLlm\LmStudioModelService;
+    use NuLaunchpad\Services\LiteLlm\LmStudioSmokeService;
     use NuLaunchpad\Services\LiteLlm\LmStudioTransport;
     use NuLaunchpad\Services\LiteLlm\LiteLlmResponse;
     use NuLaunchpad\Services\LiteLlm\LiteLlmTransport;
@@ -166,8 +196,34 @@ namespace {
         /** @var list<int> */
         public array $loadTimeouts = [];
 
+        /** @var list<array<string, int|bool>> */
+        public array $loadOptions = [];
+
         /** @var list<LiteLlmResponse> */
         public array $controlResponses = [];
+
+        /** @var list<array{base: string, key: string|null, payload: array<string, mixed>, timeout: int}> */
+        public array $chatCalls = [];
+
+        /** @var list<LiteLlmResponse> */
+        public array $chatResponses = [];
+
+        public function chatCompletion(
+            string $baseUrl,
+            ?string $apiKey,
+            array $payload,
+            int $timeoutMs = 20000,
+        ): LiteLlmResponse {
+            $this->chatCalls[] = [
+                'base' => $baseUrl,
+                'key' => $apiKey,
+                'payload' => $payload,
+                'timeout' => $timeoutMs,
+            ];
+
+            return array_shift($this->chatResponses)
+                ?? new LiteLlmResponse(0, '', 0, 'transport_error');
+        }
 
         public function getInventory(string $baseUrl): LiteLlmResponse
         {
@@ -176,10 +232,15 @@ namespace {
             return array_shift($this->inventoryResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
         }
 
-        public function loadModel(string $baseUrl, string $model, int $timeoutMs): LiteLlmResponse
-        {
+        public function loadModel(
+            string $baseUrl,
+            string $model,
+            int $timeoutMs,
+            LmStudioLoadOptions $options = new LmStudioLoadOptions(),
+        ): LiteLlmResponse {
             $this->controlCalls[] = ['action' => 'load', 'base' => $baseUrl, 'identifier' => $model];
             $this->loadTimeouts[] = $timeoutMs;
+            $this->loadOptions[] = $options->payload();
 
             return array_shift($this->controlResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
         }
@@ -259,8 +320,12 @@ namespace {
 
         public ?AgentException $metricsError = null;
 
+        public int $metricsCalls = 0;
+
         public function hostMetrics(): array
         {
+            $this->metricsCalls++;
+
             if ($this->metricsError !== null) {
                 throw $this->metricsError;
             }
@@ -286,9 +351,17 @@ namespace {
 
         public ?AgentException $controlError = null;
 
-        public function startModelControl(string $serviceId, string $action, string $identifier): AgentOperation
-        {
+        /** @var list<array<string, int|bool>> */
+        public array $controlOptions = [];
+
+        public function startModelControl(
+            string $serviceId,
+            string $action,
+            string $identifier,
+            LmStudioLoadOptions $options = new LmStudioLoadOptions(),
+        ): AgentOperation {
             $this->controlCalls[] = ['action' => $action, 'service' => $serviceId, 'identifier' => $identifier];
+            $this->controlOptions[] = $options->payload();
 
             if ($this->controlError !== null) {
                 throw $this->controlError;
@@ -299,6 +372,53 @@ namespace {
             $payload['action'] = $action;
 
             return AgentOperation::fromPayload($payload);
+        }
+
+        /** @var list<array{service: string, model: string, instance: string}> */
+        public array $swapCalls = [];
+
+        /** @var list<array<string, int|bool>> */
+        public array $swapOptions = [];
+
+        public function startModelSwap(
+            string $serviceId,
+            string $model,
+            string $instanceId,
+            LmStudioLoadOptions $options = new LmStudioLoadOptions(),
+        ): AgentOperation {
+            $this->swapCalls[] = [
+                'service' => $serviceId,
+                'model' => $model,
+                'instance' => $instanceId,
+            ];
+            $this->swapOptions[] = $options->payload();
+
+            if ($this->controlError !== null) {
+                throw $this->controlError;
+            }
+
+            $payload = $this->controlPayload;
+            $payload['service_id'] = $serviceId;
+            $payload['action'] = 'swap';
+
+            return AgentOperation::fromPayload($payload);
+        }
+
+        /** @var list<array{service: string, model: string, context_length: int|null}> */
+        public array $estimateCalls = [];
+
+        /** @var array<string, mixed> */
+        public array $estimatePayload = ['estimate' => null, 'message' => 'No estimate configured.'];
+
+        public function estimateModel(string $serviceId, string $model, ?int $contextLength): array
+        {
+            $this->estimateCalls[] = [
+                'service' => $serviceId,
+                'model' => $model,
+                'context_length' => $contextLength,
+            ];
+
+            return $this->estimatePayload;
         }
 
         /** @var list<string> */
@@ -404,6 +524,22 @@ namespace {
         return new LiteLlmKeyService($transport);
     }
 
+    function smokeService(FakeLiteLlmTransport $transport): LmStudioSmokeService
+    {
+        return new LmStudioSmokeService($transport);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $entries
+     */
+    function modelInfoResponse(array $entries): LiteLlmResponse
+    {
+        return new LiteLlmResponse(200, json_encode(
+            ['data' => $entries],
+            JSON_THROW_ON_ERROR,
+        ), 3);
+    }
+
     function freeTcpPort(): int
     {
         $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
@@ -419,6 +555,75 @@ namespace {
         }
 
         return (int) substr($name, $separator + 1);
+    }
+
+    /**
+     * Run a disposable PHP built-in server for a router script and pass its
+     * base URL to the assertion. The server and temporary files are removed
+     * afterwards.
+     *
+     * @param callable(string): void $assertion
+     */
+    function withTemporaryServer(string $routerSource, callable $assertion): void
+    {
+        $port = freeTcpPort();
+        $dir = sys_get_temp_dir().'/nlp-litellm-'.bin2hex(random_bytes(4));
+        if (! mkdir($dir)) {
+            throw new RuntimeException('could not create the temporary server directory');
+        }
+
+        $router = $dir.'/router.php';
+        if (file_put_contents($router, $routerSource) === false) {
+            @rmdir($dir);
+            throw new RuntimeException('could not write the temporary server router');
+        }
+
+        $process = proc_open(
+            [PHP_BINARY, '-S', '127.0.0.1:'.$port, $router],
+            [
+                0 => ['pipe', 'r'],
+                1 => ['file', $dir.'/server.out', 'a'],
+                2 => ['file', $dir.'/server.err', 'a'],
+            ],
+            $pipes,
+            $dir,
+        );
+
+        if (! is_resource($process)) {
+            @unlink($router);
+            @rmdir($dir);
+            throw new RuntimeException('could not start the temporary test server');
+        }
+
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+
+        try {
+            $ready = false;
+            for ($attempt = 0; $attempt < 50; $attempt++) {
+                $socket = @fsockopen('127.0.0.1', $port, $errno, $error, 0.1);
+                if ($socket !== false) {
+                    fclose($socket);
+                    $ready = true;
+                    break;
+                }
+                usleep(50_000);
+            }
+
+            if (! $ready) {
+                throw new RuntimeException('temporary test server did not start');
+            }
+
+            $assertion('http://127.0.0.1:'.$port);
+        } finally {
+            proc_terminate($process);
+            proc_close($process);
+            @unlink($router);
+            @unlink($dir.'/server.out');
+            @unlink($dir.'/server.err');
+            @rmdir($dir);
+        }
     }
 
     function createKey(
@@ -637,6 +842,125 @@ namespace {
         assertTrue(! str_contains(json_encode($body, JSON_THROW_ON_ERROR), 'sk-upstream-secret'), 'upstream secret leaked');
     });
 
+    test('model-map writes are root-admin only and return the route result', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = modelInfoResponse([
+            [
+                'model_name' => 'local-llm',
+                'litellm_params' => [
+                    'model' => 'openai/qwen/current',
+                    'api_base' => 'http://127.0.0.1:1234/v1',
+                ],
+            ],
+        ]);
+        $transport->responses[] = new LiteLlmResponse(200, '{"model_id":"deployment-new"}', 1);
+        $controller = new LiteLlmModelMapController(keyService($transport));
+
+        $nonRoot = $controller->store(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = false; },
+                ['alias' => 'local-tts', 'model' => 'qwen/tts'],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+        assertSame(403, $nonRoot->getStatusCode());
+        assertSame([], $transport->calls);
+
+        $notMapped = $controller->store(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['alias' => 'local-tts', 'model' => 'qwen/tts'],
+            ),
+            new LaunchpadService(8, \Illuminate\Support\Facades\Crypt::encryptString('sk-test'), 'link', null),
+            settings(),
+        );
+        assertSame(404, $notMapped->getStatusCode());
+        assertSame([], $transport->calls);
+
+        $response = $controller->store(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['alias' => 'local-tts', 'model' => 'qwen/tts'],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(200, $response->getStatusCode());
+        assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
+        assertSame('created', $body['action'] ?? null);
+        assertSame('local-tts', $body['alias'] ?? null);
+        assertSame('openai/qwen/tts', $body['upstream'] ?? null);
+        assertSame(2, count($transport->calls));
+
+        $invalid = $controller->store(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['alias' => 'bad alias', 'model' => 'qwen/tts'],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+        assertSame(422, $invalid->getStatusCode());
+        assertSame('invalid_alias', $invalid->getData(true)['error']['code'] ?? null);
+        assertSame(2, count($transport->calls));
+    });
+
+    test('smoke endpoint is root-admin only and returns a no-store probe result', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->chatResponses[] = new LiteLlmResponse(200, json_encode([
+            'choices' => [['message' => ['content' => 'pong']]],
+        ], JSON_THROW_ON_ERROR), 55);
+        $controller = new LmStudioSmokeController(smokeService($transport));
+
+        $nonRoot = $controller(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = false; },
+                ['model' => 'local-llm', 'alias' => 'local-chat'],
+            ),
+            service('sk-test'),
+            settings(),
+            new ApiKeyVault(),
+        );
+        assertSame(403, $nonRoot->getStatusCode());
+        assertSame([], $transport->chatCalls);
+
+        $notMapped = $controller(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['model' => 'local-llm', 'alias' => 'local-chat'],
+            ),
+            new LaunchpadService(8, \Illuminate\Support\Facades\Crypt::encryptString('sk-test'), 'link', null),
+            settings(),
+            new ApiKeyVault(),
+        );
+        assertSame(404, $notMapped->getStatusCode());
+        assertSame([], $transport->chatCalls);
+
+        $response = $controller(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['model' => 'local-llm', 'alias' => 'local-chat'],
+            ),
+            service('sk-test'),
+            settings(),
+            new ApiKeyVault(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(200, $response->getStatusCode());
+        assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
+        assertSame(true, $body['ok'] ?? null);
+        assertSame('litellm', $body['route'] ?? null);
+        assertSame('pong', $body['response'] ?? null);
+        assertSame(55, $body['latency_ms'] ?? null);
+        assertSame(1, count($transport->chatCalls));
+    });
+
     test('key management status probes the scoped management key', function (): void {
         resetState();
         $transport = new FakeLiteLlmTransport();
@@ -784,6 +1108,375 @@ namespace {
         assertSame([], $empty['models']);
     });
 
+    test('model alias creation copies the local API base without any upstream credential', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = modelInfoResponse([
+            [
+                'model_name' => 'local-llm',
+                'litellm_params' => [
+                    'model' => 'openai/qwen/qwen3.8-27b',
+                    'api_base' => 'http://127.0.0.1:1234/v1',
+                    'api_key' => 'sk-upstream-secret',
+                ],
+            ],
+        ]);
+        $transport->responses[] = new LiteLlmResponse(200, '{"model_id":"deployment-new"}', 2);
+
+        $result = keyService($transport)->upsertModelAlias(
+            'qwen-local',
+            'qwen/qwen3.8-27b-instruct',
+            settings(),
+        );
+
+        assertSame('created', $result['action']);
+        assertSame('qwen-local', $result['alias']);
+        assertSame('openai/qwen/qwen3.8-27b-instruct', $result['upstream']);
+        assertSame(2, count($transport->calls));
+        assertSame('/model/info', $transport->calls[0]['path']);
+        assertSame('/model/new', $transport->calls[1]['path']);
+        assertSame('POST', $transport->calls[1]['method']);
+        assertSame('sk-management-secret', $transport->calls[1]['key']);
+        assertSame('qwen-local', $transport->calls[1]['payload']['model_name']);
+        assertSame(
+            'openai/qwen/qwen3.8-27b-instruct',
+            $transport->calls[1]['payload']['litellm_params']['model'],
+        );
+        assertSame(
+            'http://127.0.0.1:1234/v1',
+            $transport->calls[1]['payload']['litellm_params']['api_base'],
+        );
+        assertTrue(
+            ! array_key_exists('api_key', $transport->calls[1]['payload']['litellm_params']),
+            'the upstream credential must not be copied into the new route',
+        );
+        assertTrue(
+            ! str_contains(json_encode($result, JSON_THROW_ON_ERROR), 'sk-upstream-secret'),
+            'upstream secret leaked',
+        );
+    });
+
+    test('model alias repair updates one existing deployment and preserves its connection', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = modelInfoResponse([
+            [
+                'model_name' => 'local-llm',
+                'model_info' => ['id' => 'deployment-old'],
+                'litellm_params' => [
+                    'model' => 'openai/qwen/old-model',
+                    'api_base' => 'http://127.0.0.1:1234/v1',
+                ],
+            ],
+        ]);
+        $transport->responses[] = new LiteLlmResponse(200, '{"ok":true}', 1);
+
+        $result = keyService($transport)->upsertModelAlias('local-llm', 'qwen/new-model', settings());
+
+        assertSame('updated', $result['action']);
+        assertSame('openai/qwen/new-model', $result['upstream']);
+        assertSame(2, count($transport->calls));
+        assertSame('/model/update', $transport->calls[1]['path']);
+        assertSame('POST', $transport->calls[1]['method']);
+        assertSame('deployment-old', $transport->calls[1]['payload']['model_info']['id']);
+        assertSame(
+            'openai/qwen/new-model',
+            $transport->calls[1]['payload']['litellm_params']['model'],
+        );
+        assertSame(
+            ['model' => 'openai/qwen/new-model'],
+            $transport->calls[1]['payload']['litellm_params'],
+        );
+    });
+
+    test('model alias already pointing at the inventory model is a no-op', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = modelInfoResponse([
+            [
+                'model_name' => 'local-llm',
+                'model_info' => ['id' => 'deployment-current'],
+                'litellm_params' => ['model' => 'openai/qwen/current'],
+            ],
+        ]);
+
+        $result = keyService($transport)->upsertModelAlias('local-llm', 'qwen/current', settings());
+
+        assertSame('unchanged', $result['action']);
+        assertSame('openai/qwen/current', $result['upstream']);
+        assertSame(1, count($transport->calls));
+    });
+
+    test('model alias repair refuses an alias with multiple deployments', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = modelInfoResponse([
+            [
+                'model_name' => 'local-llm',
+                'model_info' => ['id' => 'deployment-a'],
+                'litellm_params' => ['model' => 'openai/model-a'],
+            ],
+            [
+                'model_name' => 'local-llm',
+                'model_info' => ['id' => 'deployment-b'],
+                'litellm_params' => ['model' => 'openai/model-b'],
+            ],
+        ]);
+
+        assertKeyException(
+            fn () => keyService($transport)->upsertModelAlias('local-llm', 'model-c', settings()),
+            'ambiguous_alias',
+            409,
+        );
+        assertSame(1, count($transport->calls));
+    });
+
+    test('model alias repair explains a config-managed route', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = modelInfoResponse([
+            [
+                'model_name' => 'local-llm',
+                'litellm_params' => ['model' => 'openai/model-a'],
+            ],
+        ]);
+
+        $exception = assertKeyException(
+            fn () => keyService($transport)->upsertModelAlias('local-llm', 'model-b', settings()),
+            'model_config_managed',
+            422,
+        );
+
+        assertTrue(str_contains($exception->getMessage(), 'config.yaml'), 'config message');
+        assertSame(1, count($transport->calls));
+    });
+
+    test('model alias creation needs one local route for its API base', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = modelInfoResponse([
+            [
+                'model_name' => 'cloud-model',
+                'litellm_params' => ['model' => 'azure/deployment'],
+            ],
+        ]);
+
+        assertKeyException(
+            fn () => keyService($transport)->upsertModelAlias('local-new', 'local-new', settings()),
+            'route_template_unavailable',
+            422,
+        );
+        assertSame(1, count($transport->calls));
+    });
+
+    test('model alias creation explains a LiteLLM without database-backed models', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->responses[] = modelInfoResponse([
+            [
+                'model_name' => 'local-llm',
+                'litellm_params' => [
+                    'model' => 'openai/qwen/current',
+                    'api_base' => 'http://127.0.0.1:1234/v1',
+                ],
+            ],
+        ]);
+        $transport->responses[] = new LiteLlmResponse(
+            500,
+            '{"detail":{"error":"No DB Connected. Set STORE_MODEL_IN_DB=True."}}',
+            1,
+        );
+
+        $exception = assertKeyException(
+            fn () => keyService($transport)->upsertModelAlias('local-new', 'local-new', settings()),
+            'model_management_unavailable',
+            422,
+        );
+
+        assertTrue(str_contains($exception->getMessage(), 'STORE_MODEL_IN_DB'), 'setup message');
+        assertSame(2, count($transport->calls));
+    });
+
+    test('model alias input is validated before any outbound request', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+
+        assertKeyException(
+            fn () => keyService($transport)->upsertModelAlias('bad alias', 'local-model', settings()),
+            'invalid_alias',
+            422,
+        );
+        assertKeyException(
+            fn () => keyService($transport)->upsertModelAlias('local-alias', "bad\nmodel", settings()),
+            'invalid_model',
+            422,
+        );
+        assertSame([], $transport->calls);
+    });
+
+    test('smoke test uses the routed LiteLLM alias and returns the reply and latency', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->chatResponses[] = new LiteLlmResponse(200, json_encode([
+            'choices' => [['message' => ['content' => 'pong']]],
+        ], JSON_THROW_ON_ERROR), 120);
+
+        $result = smokeService($transport)->run(
+            service('sk-test'),
+            settings(),
+            new ApiKeyVault(),
+            'local-llm',
+            'local-chat',
+        );
+
+        assertSame(true, $result['ok']);
+        assertSame('litellm', $result['route']);
+        assertSame('local-chat', $result['alias']);
+        assertSame('pong', $result['response']);
+        assertSame(120, $result['latency_ms']);
+        assertSame(200, $result['http_status']);
+        assertSame(null, $result['error']);
+        assertSame(1, count($transport->chatCalls));
+        assertSame('http://host.docker.internal:4000', $transport->chatCalls[0]['base']);
+        assertSame('sk-test', $transport->chatCalls[0]['key']);
+        assertSame(LmStudioSmokeService::TIMEOUT_MS, $transport->chatCalls[0]['timeout']);
+        assertSame('local-chat', $transport->chatCalls[0]['payload']['model']);
+        assertSame(LmStudioSmokeService::MAX_TOKENS, $transport->chatCalls[0]['payload']['max_tokens']);
+        assertSame(LmStudioSmokeService::PROMPT, $transport->chatCalls[0]['payload']['messages'][0]['content']);
+    });
+
+    test('smoke test uses direct LM Studio for an unrouted model', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $transport = new FakeLiteLlmTransport();
+        $transport->chatResponses[] = new LiteLlmResponse(200, json_encode([
+            'choices' => [['message' => ['content' => 'pong']]],
+        ], JSON_THROW_ON_ERROR), 80);
+
+        $result = smokeService($transport)->run(
+            service(),
+            settings(),
+            new ApiKeyVault(),
+            'local-llm',
+        );
+
+        assertSame(true, $result['ok']);
+        assertSame('lmstudio', $result['route']);
+        assertSame(null, $result['alias']);
+        assertSame('pong', $result['response']);
+        assertSame(80, $result['latency_ms']);
+        assertSame('http://127.0.0.1:1234', $transport->chatCalls[0]['base']);
+        assertSame(null, $transport->chatCalls[0]['key']);
+        assertSame('local-llm', $transport->chatCalls[0]['payload']['model']);
+    });
+
+    test('smoke test reports a routing error with latency and upstream detail', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $transport->chatResponses[] = new LiteLlmResponse(404, json_encode([
+            'error' => ['message' => 'Invalid model name passed in model=local-chat'],
+        ], JSON_THROW_ON_ERROR), 42);
+
+        $result = smokeService($transport)->run(
+            service('sk-test'),
+            settings(),
+            new ApiKeyVault(),
+            'local-llm',
+            'local-chat',
+        );
+
+        assertSame(false, $result['ok']);
+        assertSame('model_not_found', $result['error_code']);
+        assertSame(42, $result['latency_ms']);
+        assertSame(404, $result['http_status']);
+        assertTrue(str_contains((string) $result['error'], 'could not route alias local-chat'), 'routing error');
+        assertTrue(str_contains((string) $result['error'], 'Invalid model name'), 'upstream detail');
+    });
+
+    test('smoke test reports a timeout and an empty assistant response', function (): void {
+        resetState();
+        $timeout = new FakeLiteLlmTransport();
+        $timeout->chatResponses[] = new LiteLlmResponse(0, '', 240, 'timeout');
+        $timedOut = smokeService($timeout)->run(
+            service('sk-test'),
+            settings(),
+            new ApiKeyVault(),
+            'local-llm',
+            'local-chat',
+        );
+
+        assertSame(false, $timedOut['ok']);
+        assertSame('upstream_timeout', $timedOut['error_code']);
+        assertTrue(str_contains((string) $timedOut['error'], '20-second'), 'timeout message');
+
+        $empty = new FakeLiteLlmTransport();
+        $empty->chatResponses[] = new LiteLlmResponse(200, json_encode([
+            'choices' => [['message' => ['content' => '']]],
+        ], JSON_THROW_ON_ERROR), 30);
+        $emptyResult = smokeService($empty)->run(
+            service('sk-test'),
+            settings(),
+            new ApiKeyVault(),
+            'local-llm',
+            'local-chat',
+        );
+
+        assertSame(false, $emptyResult['ok']);
+        assertSame('empty_response', $emptyResult['error_code']);
+        assertSame(200, $emptyResult['http_status']);
+    });
+
+    test('smoke test reports missing LiteLLM credentials without an outbound request', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+
+        $result = smokeService($transport)->run(
+            service(),
+            settings(),
+            new ApiKeyVault(),
+            'local-llm',
+            'local-chat',
+        );
+
+        assertSame(false, $result['ok']);
+        assertSame('litellm_key_missing', $result['error_code']);
+        assertSame([], $transport->chatCalls);
+    });
+
+    test('smoke test explains the direct path when LM Studio is agent-only', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $transport = new FakeLiteLlmTransport();
+
+        $result = smokeService($transport)->run(
+            service(),
+            settings(),
+            new ApiKeyVault(),
+            'local-llm',
+        );
+
+        assertSame(false, $result['ok']);
+        assertSame('lmstudio_not_configured', $result['error_code']);
+        assertTrue(str_contains((string) $result['error'], 'Route this model through LiteLLM'), 'agent-only guidance');
+        assertSame([], $transport->chatCalls);
+    });
+
+    test('smoke test validates its model and alias before requesting', function (): void {
+        resetState();
+        $transport = new FakeLiteLlmTransport();
+        $service = smokeService($transport);
+
+        assertSame('invalid_model', $service->run(
+            service('sk-test'), settings(), new ApiKeyVault(), '', 'local-chat',
+        )['error_code']);
+        assertSame('invalid_alias', $service->run(
+            service('sk-test'), settings(), new ApiKeyVault(), 'local-llm', 'bad alias',
+        )['error_code']);
+        assertSame([], $transport->chatCalls);
+    });
+
     test('curl transport accepts a realistic model map while still bounding oversized responses', function (): void {
         $port = freeTcpPort();
         $dir = sys_get_temp_dir().'/nlp-litellm-'.bin2hex(random_bytes(4));
@@ -872,6 +1565,29 @@ PHP);
             @unlink($dir.'/server.err');
             @rmdir($dir);
         }
+    });
+
+    test('real curl transport classifies a connected slow unload as timeout', function (): void {
+        $router = <<<'PHP'
+<?php
+if (($_SERVER['REQUEST_URI'] ?? '') === '/api/v1/models/unload'
+    && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    sleep(2);
+    header('Content-Type: application/json');
+    echo json_encode(['instance_id' => 'local-llm', 'status' => 'unloaded']);
+    return;
+}
+http_response_code(404);
+PHP;
+
+        withTemporaryServer($router, function (string $base): void {
+            $client = new \NuLaunchpad\Services\LiteLlm\CurlLiteLlmTransport();
+            $response = $client->unloadModel($base, 'local-llm', 300);
+
+            assertSame('timeout', $response->error);
+            assertSame(0, $response->status);
+            assertTrue($response->latencyMs >= 250, 'a connected unload must wait for its timeout');
+        });
     });
 
     test('key creation sends a scoped payload and returns the secret once', function (): void {
@@ -1041,9 +1757,10 @@ PHP);
         $agent = new FakeAgentInventoryClient();
         $agent->modelsPayload = [
             'message' => null,
+            'load_timeout_ms' => 180000,
             'models' => [
-                ['id' => 'google/gemma-4-e4b', 'type' => 'vlm', 'state' => 'not-loaded', 'quantization' => '8bit'],
-                ['id' => 'text-embedding-nomic-embed-text-v1.5', 'type' => 'embeddings', 'state' => 'loaded', 'quantization' => 'Q4_K_M'],
+                ['id' => 'google/gemma-4-e4b', 'type' => 'vlm', 'state' => 'not-loaded', 'quantization' => '8bit', 'max_context_length' => 131072],
+                ['id' => 'text-embedding-nomic-embed-text-v1.5', 'type' => 'embeddings', 'state' => 'loaded', 'quantization' => 'Q4_K_M', 'max_context_length' => 2048, 'context_length' => 512],
             ],
         ];
 
@@ -1052,6 +1769,10 @@ PHP);
         assertSame(null, $inventory['message']);
         assertSame('google/gemma-4-e4b', $inventory['models'][0]['id']);
         assertSame('loaded', $inventory['models'][1]['state']);
+        assertSame(131072, $inventory['models'][0]['max_context_length']);
+        assertSame(null, $inventory['models'][0]['context_length']);
+        assertSame(512, $inventory['models'][1]['context_length']);
+        assertSame(180000, $inventory['load_timeout_ms']);
         assertSame(['lmstudio'], $agent->modelCalls);
         assertSame(1, $agent->hostCalls);
         assertSame([], $http->inventoryCalls);
@@ -1105,6 +1826,91 @@ PHP);
             $agent->controlCalls,
         );
         assertSame([], $http->controlCalls);
+    });
+
+    test('LM Studio model swap runs through the signed host agent as one operation', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'models.swap']];
+
+        $result = (new LmStudioModelService($http, $agent))->swap(
+            settings(),
+            'local-tts',
+            'local-llm',
+            new LmStudioLoadOptions(contextLength: 8192, flashAttention: true),
+        );
+
+        assertSame(null, $result['result']);
+        assertSame('queued', $result['operation']['state']);
+        assertSame('swap', $result['operation']['action']);
+        assertSame(
+            [['service' => 'lmstudio', 'model' => 'local-tts', 'instance' => 'local-llm']],
+            $agent->swapCalls,
+        );
+        assertSame(
+            [['context_length' => 8192, 'flash_attention' => true]],
+            $agent->swapOptions,
+        );
+        assertSame([], $agent->controlCalls);
+        assertSame([], $http->controlCalls);
+    });
+
+    test('LM Studio model swap requires the models.swap agent capability', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control']];
+
+        $result = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->swap(
+            settings(),
+            'local-tts',
+            'local-llm',
+        );
+
+        assertTrue(str_contains((string) $result['result']['message'], 'models.swap'), 'missing swap capability message');
+        assertSame([], $agent->swapCalls);
+    });
+
+    test('LM Studio swap controller queues without the load-only memory conflict check', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'models.swap', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-tts',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 32212254720,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 1073741824]]];
+
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+        $response = $controller->swap(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['model' => 'local-tts', 'instance_id' => 'local-llm'],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+
+        assertSame(202, $response->getStatusCode());
+        assertSame(0, $agent->metricsCalls);
+        assertSame(
+            [['service' => 'lmstudio', 'model' => 'local-tts', 'instance' => 'local-llm']],
+            $agent->swapCalls,
+        );
     });
 
     test('LM Studio operation status is read through the signed host agent', function (): void {
@@ -1191,6 +1997,159 @@ PHP);
             settings(),
             'local-llm',
         ));
+    });
+
+    test('LM Studio applies the configured reserve to the fit estimate', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+            'agent_model_memory_reserve_mb' => 4096,
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 13958643712,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 17179869184]]];
+
+        $conflict = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->memoryConflict(
+            settings(),
+            'local-llm',
+        );
+
+        assertTrue(is_string($conflict), 'expected a reserve-aware insufficient-memory message');
+        assertTrue(str_contains($conflict, '4.0 GiB memory reserve'), 'message should name the reserve');
+        assertTrue(str_contains($conflict, '12.0 GiB is usable'), 'message should name usable memory');
+    });
+
+    test('LM Studio allows an explicit override of the memory fit check', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 32212254720,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 10737418240]]];
+
+        $service = new LmStudioModelService(new FakeLiteLlmTransport(), $agent);
+
+        assertSame(null, $service->memoryConflict(settings(), 'local-llm', true));
+        assertSame(0, $agent->hostCalls);
+        assertTrue(is_string($service->memoryConflict(settings(), 'local-llm')), 'the non-override check should still refuse');
+    });
+
+    test('LM Studio model load controller passes an explicit memory override', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'size_bytes' => 32212254720,
+            ]],
+        ];
+        $agent->metricsPayload = ['metrics' => ['memory' => ['available_bytes' => 10737418240]]];
+
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+
+        $withoutOverride = $controller->load(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['model' => 'local-llm'],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+
+        assertSame(409, $withoutOverride->getStatusCode());
+        assertSame([], $agent->controlCalls);
+
+        $withOverride = $controller->load(
+            new \Illuminate\Http\Request(
+                new class { public bool $root_admin = true; },
+                ['model' => 'local-llm', 'override' => true],
+            ),
+            service('sk-test'),
+            settings(),
+        );
+
+        assertSame(202, $withOverride->getStatusCode());
+        assertSame(1, count($agent->controlCalls));
+        assertSame('local-llm', $agent->controlCalls[0]['identifier']);
+    });
+
+    test('LM Studio does not read host metrics when the model size is unknown', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+            ]],
+        ];
+
+        $conflict = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->memoryConflict(
+            settings(),
+            'local-llm',
+        );
+
+        assertSame(null, $conflict);
+        assertSame(1, count($agent->modelCalls));
+        assertSame(0, $agent->metricsCalls);
+    });
+
+    test('LM Studio only accepts a memory override on load', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['models.control', 'metrics.host']];
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+
+        $loadRequest = new \Illuminate\Http\Request(
+            new class { public bool $root_admin = true; },
+            ['model' => 'local-llm'],
+        );
+        $controller->load($loadRequest, service('sk-test'), settings());
+        assertTrue(array_key_exists('override', $loadRequest->rules), 'load must validate an override');
+
+        $unloadRequest = new \Illuminate\Http\Request(
+            new class { public bool $root_admin = true; },
+            ['instance_id' => 'local-llm'],
+        );
+        $controller->unload($unloadRequest, service('sk-test'), settings());
+        assertTrue(! array_key_exists('override', $unloadRequest->rules), 'unload must not accept an override');
     });
 
     test('LM Studio refuses an oversized model when availability reads zero', function (): void {
@@ -1291,6 +2250,273 @@ PHP);
         assertSame([180000, 240000], $http->loadTimeouts);
     });
 
+    test('LM Studio clamps a direct load timeout to the supported range', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+            'agent_model_load_timeout_ms' => 1,
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm"}', 5);
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm"}', 5);
+
+        $service = new LmStudioModelService($http);
+        $service->load(settings(), 'local-llm');
+
+        ExtensionSettingsRegistry::$settings['agent_model_load_timeout_ms'] = 900000;
+        $service->load(settings(), 'local-llm');
+
+        assertSame([10000, 600000], $http->loadTimeouts);
+    });
+
+    test('LM Studio load options omit defaults and preserve an explicit flash-attention off', function (): void {
+        assertSame([], (new LmStudioLoadOptions())->payload());
+        assertSame(
+            ['flash_attention' => false],
+            (new LmStudioLoadOptions(flashAttention: false))->payload(),
+        );
+    });
+
+    test('LM Studio direct load forwards the optional load settings', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->inventoryResponses[] = new LiteLlmResponse(200, json_encode([
+            'data' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 32768,
+            ]],
+        ], JSON_THROW_ON_ERROR), 5);
+        $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm","status":"loaded"}', 5);
+
+        (new LmStudioModelService($http))->load(settings(), 'local-llm', new LmStudioLoadOptions(
+            contextLength: 65536,
+            flashAttention: true,
+            evalBatchSize: 512,
+            numExperts: 8,
+            offloadKvCacheToGpu: false,
+        ));
+
+        assertSame(
+            [[
+                'context_length' => 32768,
+                'flash_attention' => true,
+                'eval_batch_size' => 512,
+                'num_experts' => 8,
+                'offload_kv_cache_to_gpu' => false,
+            ]],
+            $http->loadOptions,
+        );
+    });
+
+    test('LM Studio agent load forwards the optional load settings', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['inventory.http', 'models.control']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 8192,
+            ]],
+        ];
+
+        (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->load(settings(), 'local-llm', new LmStudioLoadOptions(
+            contextLength: 16384,
+            flashAttention: true,
+            evalBatchSize: 256,
+            numExperts: 4,
+            offloadKvCacheToGpu: true,
+        ));
+
+        assertSame(
+            [[
+                'context_length' => 8192,
+                'flash_attention' => true,
+                'eval_batch_size' => 256,
+                'num_experts' => 4,
+                'offload_kv_cache_to_gpu' => true,
+            ]],
+            $agent->controlOptions,
+        );
+    });
+
+    test('LM Studio model load controller forwards the optional load settings', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['inventory.http', 'models.control']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 4096,
+            ]],
+        ];
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+
+        $request = new \Illuminate\Http\Request(
+            new class { public bool $root_admin = true; },
+            [
+                'model' => 'local-llm',
+                'context_length' => 100000,
+                'flash_attention' => true,
+                'eval_batch_size' => 512,
+                'num_experts' => 8,
+                'offload_kv_cache_to_gpu' => false,
+            ],
+        );
+        $response = $controller->load($request, service('sk-test'), settings());
+
+        assertSame(202, $response->getStatusCode());
+        assertSame(['sometimes', 'integer', 'min:1'], $request->rules['eval_batch_size']);
+        assertSame(['sometimes', 'integer', 'min:1'], $request->rules['num_experts']);
+        assertSame(['sometimes', 'boolean'], $request->rules['offload_kv_cache_to_gpu']);
+        assertSame(
+            [[
+                'context_length' => 4096,
+                'flash_attention' => true,
+                'eval_batch_size' => 512,
+                'num_experts' => 8,
+                'offload_kv_cache_to_gpu' => false,
+            ]],
+            $agent->controlOptions,
+        );
+    });
+
+    test('LM Studio estimate asks the agent for the drafted context', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->hostPayload = ['capabilities' => ['inventory.http', 'models.control']];
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 32768,
+            ]],
+        ];
+        $agent->estimatePayload = [
+            'estimate' => [
+                'model' => 'local-llm',
+                'context_length' => 32768,
+                'gpu_memory_bytes' => 1073741824,
+                'total_memory_bytes' => 2147483648,
+                'confidence' => 'LOW',
+                'message' => 'This model may be loaded based on your resource guardrails settings.',
+            ],
+            'message' => null,
+        ];
+
+        $result = (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->estimate(
+            settings(),
+            'local-llm',
+            65536,
+        );
+
+        assertSame(
+            [['service' => 'lmstudio', 'model' => 'local-llm', 'context_length' => 32768]],
+            $agent->estimateCalls,
+        );
+        assertSame('LOW', $result['estimate']['confidence']);
+        assertSame(null, $result['message']);
+    });
+
+    test('LM Studio estimate explains that it needs the host agent', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+        ];
+
+        $result = (new LmStudioModelService(new FakeLiteLlmTransport()))->estimate(
+            settings(),
+            'local-llm',
+            32768,
+        );
+
+        assertSame(null, $result['estimate']);
+        assertTrue(
+            is_string($result['message']) && str_contains($result['message'], 'host agent'),
+            'the missing-agent estimate message did not mention the host agent',
+        );
+    });
+
+    test('LM Studio model estimate controller forwards the drafted context', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => 'lmstudio',
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->modelsPayload = [
+            'message' => null,
+            'models' => [[
+                'id' => 'local-llm',
+                'type' => 'llm',
+                'state' => 'not-loaded',
+                'quantization' => 'Q4',
+                'max_context_length' => 4096,
+            ]],
+        ];
+        $agent->estimatePayload = [
+            'estimate' => ['model' => 'local-llm', 'total_memory_bytes' => 2147483648, 'confidence' => 'LOW'],
+            'message' => null,
+        ];
+        $controller = new LmStudioModelControlController(
+            new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
+        );
+        $request = new \Illuminate\Http\Request(
+            new class { public bool $root_admin = true; },
+            ['model' => 'local-llm', 'context_length' => 100000],
+        );
+
+        $response = $controller->estimate($request, service('sk-test'), settings());
+
+        assertSame(200, $response->getStatusCode());
+        assertSame(4096, $agent->estimateCalls[0]['context_length']);
+        assertSame(['sometimes', 'integer', 'min:1', 'max:10000000'], $request->rules['context_length']);
+    });
+
+    test('LM Studio direct load and unload report distinct timeouts', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            'agent_lmstudio_service_id' => '',
+            'lmstudio_base_url' => 'http://127.0.0.1:1234',
+        ];
+        $http = new FakeLiteLlmTransport();
+        $http->controlResponses[] = new LiteLlmResponse(0, '', 180000, 'timeout');
+        $http->controlResponses[] = new LiteLlmResponse(0, '', 15000, 'timeout');
+
+        $service = new LmStudioModelService($http);
+        $loaded = $service->load(settings(), 'local-llm');
+        $unloaded = $service->unload(settings(), 'local-llm');
+
+        assertSame(
+            'LM Studio did not answer before the load timeout. The model may still be loading.',
+            $loaded['result']['message'],
+        );
+        assertSame(
+            'LM Studio did not answer before the unload timeout. The model may still be loaded.',
+            $unloaded['result']['message'],
+        );
+    });
+
     test('LM Studio model control explains an LM Studio build without the v1 endpoints', function (): void {
         ExtensionSettingsRegistry::$settings = [
             'agent_lmstudio_service_id' => '',
@@ -1389,6 +2615,8 @@ PHP);
                     'type' => 'vlm',
                     'state' => 'not-loaded',
                     'quantization' => '8bit',
+                    'max_context_length' => 32768,
+                    'loaded_context_length' => 8192,
                     'path' => '/Users/private/models/gemma',
                 ],
                 [
@@ -1396,6 +2624,8 @@ PHP);
                     'type' => 'embeddings',
                     'state' => 'loaded',
                     'quantization' => 'Q4_K_M',
+                    'max_context_length' => 2048,
+                    'loaded_context_length' => 512,
                 ],
             ],
         ], JSON_THROW_ON_ERROR), 7);
@@ -1403,6 +2633,7 @@ PHP);
         $inventory = (new LmStudioModelService($transport))->inventory(settings());
 
         assertSame(null, $inventory['message']);
+        assertSame(null, $inventory['load_timeout_ms']);
         assertSame([
             [
                 'id' => 'google/gemma-4-e4b',
@@ -1410,6 +2641,8 @@ PHP);
                 'state' => 'not-loaded',
                 'quantization' => '8bit',
                 'size_bytes' => null,
+                'max_context_length' => 32768,
+                'context_length' => null,
             ],
             [
                 'id' => 'text-embedding-nomic-embed-text-v1.5',
@@ -1417,6 +2650,8 @@ PHP);
                 'state' => 'loaded',
                 'quantization' => 'Q4_K_M',
                 'size_bytes' => null,
+                'max_context_length' => 2048,
+                'context_length' => 512,
             ],
         ], $inventory['models']);
         assertSame(['http://host.docker.internal:1234'], $transport->inventoryCalls);
@@ -1511,6 +2746,111 @@ PHP);
         assertSame('google/gemma-4-e4b', $body['models'][0]['id']);
         assertSame('not-loaded', $body['models'][0]['state']);
         assertSame(1, count($transport->inventoryCalls));
+    });
+
+    test('host metrics endpoint returns the configured memory reserve and usable bytes', function (): void {
+        ExtensionSettingsRegistry::$settings = [
+            // A non-default reserve proves the endpoint reads the setting.
+            'agent_model_memory_reserve_mb' => 4096,
+        ];
+        $agent = new FakeAgentInventoryClient();
+        $agent->metricsPayload = [
+            'metrics' => [
+                'cpu' => ['usage_percent' => 1.0, 'load_average' => [1.0, 1.0, 1.0]],
+                'memory' => [
+                    'total_bytes' => 68719476736,
+                    'available_bytes' => 34359738368,
+                    'swap_used_bytes' => 0,
+                    'pressure' => 'normal',
+                ],
+            ],
+        ];
+
+        $response = (new AgentMetricsController($agent))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(200, $response->getStatusCode());
+        assertSame(34359738368, $body['metrics']['memory']['available_bytes'] ?? null);
+        assertSame(4294967296, $body['model_load']['memory_reserve_bytes'] ?? null);
+        assertSame(30064771072, $body['model_load']['usable_memory_bytes'] ?? null);
+        assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
+    });
+
+    test('host metrics endpoint rejects a non-root caller without probing the agent', function (): void {
+        ExtensionSettingsRegistry::$settings = [];
+        $agent = new FakeAgentInventoryClient();
+
+        $response = (new AgentMetricsController($agent))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = false; }),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(403, $response->getStatusCode());
+        assertSame('forbidden', $body['error']['code'] ?? null);
+        assertSame(0, $agent->metricsCalls);
+        assertSame('no-store, private', $response->getHeaders()['Cache-Control'] ?? null);
+    });
+
+    test('host metrics endpoint reports a disabled or unavailable agent as 503', function (): void {
+        ExtensionSettingsRegistry::$settings = [];
+
+        $disabled = new FakeAgentInventoryClient();
+        $disabled->metricsError = new AgentException('agent_disabled', 'The host agent is disabled.', 403);
+        $disabledResponse = (new AgentMetricsController($disabled))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+        $disabledBody = $disabledResponse->getData(true);
+
+        assertSame(503, $disabledResponse->getStatusCode());
+        assertSame('agent_disabled', $disabledBody['error']['code'] ?? null);
+        assertSame(
+            'The host agent is disabled. Enable it in the extension settings to read host metrics.',
+            $disabledBody['error']['message'] ?? null,
+        );
+
+        $unavailable = new FakeAgentInventoryClient();
+        $unavailable->metricsError = new AgentException('unavailable', 'The host agent is unavailable.', 503);
+        $unavailableResponse = (new AgentMetricsController($unavailable))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+
+        assertSame(503, $unavailableResponse->getStatusCode());
+        assertSame('unavailable', $unavailableResponse->getData(true)['error']['code'] ?? null);
+    });
+
+    test('host metrics endpoint reports an invalid agent payload as 502', function (): void {
+        ExtensionSettingsRegistry::$settings = [];
+        $agent = new FakeAgentInventoryClient();
+        $agent->metricsPayload = ['metrics' => 'not-an-array'];
+
+        $response = (new AgentMetricsController($agent))(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(502, $response->getStatusCode());
+        assertSame('invalid_response', $body['error']['code'] ?? null);
+        assertSame('The host agent returned invalid host metrics.', $body['error']['message'] ?? null);
+    });
+
+    test('host metrics endpoint builds its own client when none is injected', function (): void {
+        ExtensionSettingsRegistry::$settings = ['agent_enabled' => false];
+
+        $response = (new AgentMetricsController())(
+            new \Illuminate\Http\Request(new class { public bool $root_admin = true; }),
+            settings(),
+        );
+        $body = $response->getData(true);
+
+        assertSame(503, $response->getStatusCode());
+        assertSame('agent_disabled', $body['error']['code'] ?? null);
     });
 
     if ($failures !== []) {

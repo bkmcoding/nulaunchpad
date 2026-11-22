@@ -13,10 +13,22 @@ type fakeCommandRunner struct {
 	output string
 	err    error
 	calls  int
+	name   string
+	args   []string
 }
 
-func (f *fakeCommandRunner) Output(context.Context, string, ...string) ([]byte, error) {
+func (f *fakeCommandRunner) Output(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.calls++
+	f.name = name
+	f.args = args
+
+	return []byte(f.output), f.err
+}
+
+func (f *fakeCommandRunner) CombinedOutput(_ context.Context, name string, args ...string) ([]byte, error) {
+	f.calls++
+	f.name = name
+	f.args = args
 
 	return []byte(f.output), f.err
 }

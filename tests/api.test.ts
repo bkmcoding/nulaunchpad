@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { http } from '@pterodactyl/sdk';
-import { getServers } from '../src/client/api';
+import { getServers, loadAdminLmStudioModel } from '../src/client/api';
 import type { ServerListResponse } from '../src/client/types';
 import { makeServer } from './helpers';
 
@@ -19,9 +19,11 @@ function listResponse(
 }
 
 const get = vi.mocked(http.get);
+const post = vi.mocked(http.post);
 
 beforeEach(() => {
     get.mockReset();
+    post.mockReset();
 });
 
 describe('getServers', () => {
@@ -107,5 +109,18 @@ describe('getServers', () => {
 
         expect(result).toHaveLength(1);
         expect(result[0]).toBe(server);
+    });
+});
+
+describe('loadAdminLmStudioModel', () => {
+    it('sends override: true in the load request body', async () => {
+        post.mockResolvedValueOnce({ data: { operation: null, result: null } });
+
+        await loadAdminLmStudioModel(7, 'local-llm', true);
+
+        expect(post).toHaveBeenCalledWith(
+            '/api/admin/extensions/nulaunchpad/services/7/lmstudio-models/load',
+            { model: 'local-llm', override: true }
+        );
     });
 });

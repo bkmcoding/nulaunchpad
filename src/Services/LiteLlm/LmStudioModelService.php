@@ -42,7 +42,7 @@ final class LmStudioModelService
      *
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>,
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null, max_context_length: int|null, context_length: int|null}>,
      *     load_timeout_ms: int|null
      * }
      */
@@ -465,7 +465,7 @@ final class LmStudioModelService
     /**
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>,
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null, max_context_length: int|null, context_length: int|null}>,
      *     load_timeout_ms: int|null
      * }
      */
@@ -541,7 +541,7 @@ final class LmStudioModelService
 
     /**
      * @param list<mixed> $entries
-     * @return list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>
+     * @return list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null, max_context_length: int|null, context_length: int|null}>
      */
     private function entries(array $entries): array
     {
@@ -557,14 +557,21 @@ final class LmStudioModelService
                 continue;
             }
 
+            $state = $this->text($entry['state'] ?? null, 40) ?? 'unknown';
+            // The agent reports context_length; a direct /api/v0 read only has
+            // the entry's loaded_context_length. Both are stale when unloaded.
+            $context = $entry['context_length'] ?? $entry['loaded_context_length'] ?? null;
+
             $models[$id] = [
                 'id' => $id,
                 'type' => $this->text($entry['type'] ?? null, 40) ?? 'unknown',
-                'state' => $this->text($entry['state'] ?? null, 40) ?? 'unknown',
+                'state' => $state,
                 'quantization' => $this->text($entry['quantization'] ?? null, 40),
                 'size_bytes' => is_numeric($entry['size_bytes'] ?? null) && (int) $entry['size_bytes'] > 0
                     ? (int) $entry['size_bytes']
                     : null,
+                'max_context_length' => $this->positiveInt($entry['max_context_length'] ?? null),
+                'context_length' => strtolower($state) === 'loaded' ? $this->positiveInt($context) : null,
             ];
 
             if (count($models) >= self::MAX_MODELS) {
@@ -573,6 +580,11 @@ final class LmStudioModelService
         }
 
         return array_values($models);
+    }
+
+    private function positiveInt(mixed $value): ?int
+    {
+        return is_numeric($value) && (int) $value > 0 ? (int) $value : null;
     }
 
     private function text(mixed $value, int $limit): ?string
@@ -601,10 +613,10 @@ final class LmStudioModelService
     }
 
     /**
-     * @param list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}> $models
+     * @param list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null, max_context_length: int|null, context_length: int|null}> $models
      * @return array{
      *     message: string|null,
-     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null}>,
+     *     models: list<array{id: string, type: string, state: string, quantization: string|null, size_bytes: int|null, max_context_length: int|null, context_length: int|null}>,
      *     load_timeout_ms: int|null
      * }
      */

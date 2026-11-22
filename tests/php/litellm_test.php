@@ -1163,8 +1163,8 @@ PHP;
             'message' => null,
             'load_timeout_ms' => 180000,
             'models' => [
-                ['id' => 'google/gemma-4-e4b', 'type' => 'vlm', 'state' => 'not-loaded', 'quantization' => '8bit'],
-                ['id' => 'text-embedding-nomic-embed-text-v1.5', 'type' => 'embeddings', 'state' => 'loaded', 'quantization' => 'Q4_K_M'],
+                ['id' => 'google/gemma-4-e4b', 'type' => 'vlm', 'state' => 'not-loaded', 'quantization' => '8bit', 'max_context_length' => 131072],
+                ['id' => 'text-embedding-nomic-embed-text-v1.5', 'type' => 'embeddings', 'state' => 'loaded', 'quantization' => 'Q4_K_M', 'max_context_length' => 2048, 'context_length' => 512],
             ],
         ];
 
@@ -1173,6 +1173,9 @@ PHP;
         assertSame(null, $inventory['message']);
         assertSame('google/gemma-4-e4b', $inventory['models'][0]['id']);
         assertSame('loaded', $inventory['models'][1]['state']);
+        assertSame(131072, $inventory['models'][0]['max_context_length']);
+        assertSame(null, $inventory['models'][0]['context_length']);
+        assertSame(512, $inventory['models'][1]['context_length']);
         assertSame(180000, $inventory['load_timeout_ms']);
         assertSame(['lmstudio'], $agent->modelCalls);
         assertSame(1, $agent->hostCalls);
@@ -1706,6 +1709,8 @@ PHP;
                     'type' => 'vlm',
                     'state' => 'not-loaded',
                     'quantization' => '8bit',
+                    'max_context_length' => 32768,
+                    'loaded_context_length' => 8192,
                     'path' => '/Users/private/models/gemma',
                 ],
                 [
@@ -1713,6 +1718,8 @@ PHP;
                     'type' => 'embeddings',
                     'state' => 'loaded',
                     'quantization' => 'Q4_K_M',
+                    'max_context_length' => 2048,
+                    'loaded_context_length' => 512,
                 ],
             ],
         ], JSON_THROW_ON_ERROR), 7);
@@ -1728,6 +1735,8 @@ PHP;
                 'state' => 'not-loaded',
                 'quantization' => '8bit',
                 'size_bytes' => null,
+                'max_context_length' => 32768,
+                'context_length' => null,
             ],
             [
                 'id' => 'text-embedding-nomic-embed-text-v1.5',
@@ -1735,6 +1744,8 @@ PHP;
                 'state' => 'loaded',
                 'quantization' => 'Q4_K_M',
                 'size_bytes' => null,
+                'max_context_length' => 2048,
+                'context_length' => 512,
             ],
         ], $inventory['models']);
         assertSame(['http://host.docker.internal:1234'], $transport->inventoryCalls);

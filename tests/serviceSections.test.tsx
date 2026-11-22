@@ -713,6 +713,37 @@ describe('service page sections', () => {
         expect(screen.getByText(/Loads are checked against this reading/)).toBeInTheDocument();
     });
 
+    it('shows the reported context window for each model', async () => {
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                {
+                    id: 'local-llm',
+                    type: 'llm',
+                    state: 'loaded',
+                    quantization: 'Q4',
+                    size_bytes: null,
+                    max_context_length: 131072,
+                    context_length: 32768,
+                },
+                {
+                    id: 'local-small',
+                    type: 'llm',
+                    state: 'not-loaded',
+                    quantization: 'Q4',
+                    size_bytes: null,
+                    max_context_length: 8192,
+                    context_length: null,
+                },
+            ],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText(/32,768 of 131,072 context/)).toBeInTheDocument();
+        expect(screen.getByText(/8,192 max context/)).toBeInTheDocument();
+    });
+
     it('shows the host agent effective load timeout from the inventory', async () => {
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
             message: null,

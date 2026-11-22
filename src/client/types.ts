@@ -222,6 +222,8 @@ export interface LmStudioModel {
     state: string;
     quantization: string | null;
     size_bytes: number | null;
+    max_context_length?: number | null;
+    context_length?: number | null;
 }
 
 export interface LmStudioInventory {

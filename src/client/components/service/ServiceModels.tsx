@@ -11,6 +11,7 @@ import {
 } from '../../api';
 import { apiErrorMessage, formatBytes, lmStudioRoutingCoverage, pressureLabel } from '../../logic';
 import type {
+    LmStudioModel,
     LmStudioOperation,
     LmStudioOperationState,
     LmStudioRoutingCoverage,
@@ -331,6 +332,7 @@ export function LmStudioModelsSection({
                                     const sizeBytes = typeof model.size_bytes === 'number' && model.size_bytes > 0
                                         ? model.size_bytes
                                         : null;
+                                    const context = contextLabel(model);
                                     const fits = sizeBytes === null || usableBytes === null
                                         ? null
                                         : sizeBytes <= usableBytes;
@@ -350,6 +352,7 @@ export function LmStudioModelsSection({
                                                 {model.type}
                                                 {model.quantization ? ` · ${model.quantization}` : ''}
                                                 {sizeBytes !== null ? ` · ${formatBytes(sizeBytes)}` : ''}
+                                                {context ? ` · ${context}` : ''}
                                                 {!loaded && sizeBytes !== null ? (
                                                     <div className="nlp:mt-1">
                                                         <Badge
@@ -427,6 +430,31 @@ function errorCode(error: unknown): string | null {
     const code = candidate.response?.data?.error?.code;
 
     return typeof code === 'string' ? code : null;
+}
+
+function contextLabel(model: LmStudioModel): string | null {
+    const max = typeof model.max_context_length === 'number' && model.max_context_length > 0
+        ? model.max_context_length
+        : null;
+    const loaded = typeof model.context_length === 'number' && model.context_length > 0
+        ? model.context_length
+        : null;
+
+    if (loaded !== null && max !== null) {
+        return `${formatTokens(loaded)} of ${formatTokens(max)} context`;
+    }
+    if (loaded !== null) {
+        return `${formatTokens(loaded)} context`;
+    }
+    if (max !== null) {
+        return `${formatTokens(max)} max context`;
+    }
+
+    return null;
+}
+
+function formatTokens(tokens: number): string {
+    return tokens.toLocaleString('en-US');
 }
 
 function formatTimeout(ms: number): string {

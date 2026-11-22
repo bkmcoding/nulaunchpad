@@ -16,7 +16,8 @@ and start/stop for existing allowlisted per-user LaunchAgents.
   action still requires a valid health block.
 - An opt-in read-only `models` action for `http` services. It only calls the
   configured `/api/v0/models` path, returns allowlisted fields (`id`, `type`,
-  `state`, `quantization`), and advertises `inventory.http` in `/v1/host`. The
+  `state`, `quantization`, `max_context_length`, and the loaded instance's
+  `context_length`), and advertises `inventory.http` in `/v1/host`. The
   response also includes `load_timeout_ms`, the service's effective
   `models.load_timeout_ms`, so the Panel can show the agent's actual load and
   unload budget. It sends no credential, so the target must accept

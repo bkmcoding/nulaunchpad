@@ -447,6 +447,8 @@ final class LmStudioModelService
         return match ($exception->errorCode) {
             'agent_disabled' => 'The host agent is disabled. Enable it in the extension settings to manage LM Studio models.',
             'agent_configuration_invalid', 'invalid_response', 'upstream_error', 'upstream_timeout', 'control_in_progress', 'operation_in_progress', 'agent_outdated' => $exception->getMessage(),
+            'transport_error' => 'The host agent could not be reached. Check its URL, certificate and network.',
+            'transport_unavailable' => $exception->getMessage(),
             'agent_not_found', 'agent_forbidden' => 'The host agent has no service with the required actions. Check agent_lmstudio_service_id and the agent configuration.',
             'authentication_failed' => 'The host agent rejected the stored key.',
             default => 'The host agent could not complete the request.',

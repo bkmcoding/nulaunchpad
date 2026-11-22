@@ -51,7 +51,7 @@ Pages wired down:                             188586.
 `
 
 const ioregFixture = `    |   "PerformanceStatistics" = {"In use system memory (driver)"=0,"Device Utilization %"=18,"Renderer Utilization %"=18,"In use system memory"=393592832}
-    |   "model" = "Apple M1 Max"
+    |   "model" = "Example GPU"
 `
 
 func TestParseTopUsesTheLastSample(t *testing.T) {

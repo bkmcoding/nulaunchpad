@@ -1,11 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { Badge, httpErrorToHuman } from '@pterodactyl/sdk';
 import { getAgentMetrics } from '../../api';
-import { formatBytes, formatPercent, pressureLabel } from '../../logic';
+import { apiErrorMessage, formatBytes, formatPercent, pressureLabel } from '../../logic';
 import { ServiceSection } from './ServicePrimitives';
 
 /**
- * Live CPU, memory and GPU load for the Mac running the host agent. The agent
+ * Live CPU, memory and GPU load from the host agent. The agent
  * caches its own reading for a few seconds, so a 10 second poll costs one
  * sample per interval rather than one per request.
  */
@@ -31,7 +31,8 @@ export function HostMetricsSection() {
                 </p>
             ) : metricsQuery.isError || !metrics ? (
                 <p role="status" className="nlp:text-sm nlp:text-muted-foreground">
-                    Host metrics are unavailable. {httpErrorToHuman(metricsQuery.error)}
+                    Host metrics are unavailable.{' '}
+                    {apiErrorMessage(metricsQuery.error, httpErrorToHuman(metricsQuery.error))}
                 </p>
             ) : (
                 <>
@@ -63,7 +64,7 @@ export function HostMetricsSection() {
                             value={formatPercent(metrics.gpu.utilization_percent)}
                             percent={metrics.gpu.utilization_percent}
                             detail={metrics.gpu.utilization_percent === null
-                                ? 'GPU utilization is not reported on this Mac.'
+                                ? 'GPU utilization is not reported by this host.'
                                 : metrics.gpu.memory_used_bytes !== null
                                     ? `${formatBytes(metrics.gpu.memory_used_bytes)} GPU memory`
                                     : (metrics.gpu.model ?? 'GPU memory is not reported.')}

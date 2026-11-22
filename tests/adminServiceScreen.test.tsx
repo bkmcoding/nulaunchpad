@@ -88,7 +88,7 @@ beforeEach(() => {
                 swap_used_bytes: 0,
                 pressure: 'normal',
             },
-            gpu: { model: 'Apple M1 Max', utilization_percent: 0, memory_used_bytes: 0 },
+            gpu: { model: 'Example GPU', utilization_percent: 0, memory_used_bytes: 0 },
         },
     });
     vi.mocked(getAgentRuntime).mockResolvedValue({

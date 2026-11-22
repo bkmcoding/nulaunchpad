@@ -24,7 +24,7 @@ import (
 
 const (
 	APIVersion            = "1.3"
-	AgentVersion          = "0.5.0"
+	AgentVersion          = "0.5.1"
 	SigningRevision       = 2
 	maxRequestBody        = 8 * 1024
 	defaultOperationLimit = 30 * time.Second
@@ -403,7 +403,7 @@ func (s *Server) executeModelControl(operationID string, target config.ModelsCon
 
 	if message != "" {
 		code := "upstream_error"
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || message == inventory.LoadTimeoutMessage {
 			code = "upstream_timeout"
 		}
 		s.finishModel(operation, operations.Failed, code, message)

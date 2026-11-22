@@ -9,7 +9,7 @@ import {
     loadAdminLmStudioModel,
     unloadAdminLmStudioModel,
 } from '../../api';
-import { formatBytes, lmStudioRoutingCoverage, pressureLabel } from '../../logic';
+import { apiErrorMessage, formatBytes, lmStudioRoutingCoverage, pressureLabel } from '../../logic';
 import type {
     LmStudioOperation,
     LmStudioOperationState,
@@ -166,7 +166,9 @@ export function LmStudioModelsSection({
         ? 'Reading LM Studio models…'
         : inventoryQuery.isError || !inventoryQuery.data
             ? `The LM Studio model list could not be read.${
-                inventoryQuery.isError ? ` ${httpErrorToHuman(inventoryQuery.error)}` : ''
+                inventoryQuery.isError
+                    ? ` ${apiErrorMessage(inventoryQuery.error, httpErrorToHuman(inventoryQuery.error))}`
+                    : ''
             }`
             : inventoryQuery.data.message
                 ?? (inventoryModels.length === 0 ? 'LM Studio reported no downloaded models.' : null);
@@ -208,7 +210,8 @@ export function LmStudioModelsSection({
                         <span className="nlp:text-xs nlp:text-muted-foreground">Reading host memory…</span>
                     ) : (
                         <span className="nlp:text-xs nlp:text-muted-foreground">
-                            Could not be read, so fit checks are disabled. {httpErrorToHuman(metricsQuery.error)}
+                            Could not be read, so fit checks are disabled.{' '}
+                            {apiErrorMessage(metricsQuery.error, httpErrorToHuman(metricsQuery.error))}
                         </span>
                     )}
                 </div>

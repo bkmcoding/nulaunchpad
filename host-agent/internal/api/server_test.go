@@ -22,6 +22,7 @@ import (
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/auth"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/config"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/health"
+	"github.com/bkmcoding/nulaunchpad/host-agent/internal/inventory"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/launchd"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/metrics"
 	"github.com/bkmcoding/nulaunchpad/host-agent/internal/operations"
@@ -457,7 +458,7 @@ func TestHostMetricsEndpoint(t *testing.T) {
 		Runner: stubCommandRunner{outputs: map[string]string{
 			"/usr/bin/top":     "Load Avg: 1.00, 2.00, 3.00\nCPU usage: 10.0% user, 10.0% sys, 80.0% idle\nPhysMem: 8G used (1G wired), 8G unused.\n",
 			"/usr/sbin/sysctl": "17179869184\n8\ntotal = 0.00M  used = 0.00M  free = 0.00M\n{ sec = 1763135600, usec = 0 } Fri Nov 14 00:00:00 2026\n",
-			"/usr/sbin/ioreg":  "\"Device Utilization %\"=42,\"In use system memory\"=1048576,\"model\" = \"Apple M1 Max\"\n",
+			"/usr/sbin/ioreg":  "\"Device Utilization %\"=42,\"In use system memory\"=1048576,\"model\" = \"Example GPU\"\n",
 			"/usr/bin/sw_vers": "27.2\n",
 		}},
 		TTL: time.Minute,
@@ -479,7 +480,7 @@ func TestHostMetricsEndpoint(t *testing.T) {
 		t.Fatalf("cpu = %#v", cpu)
 	}
 	gpu := reading["gpu"].(map[string]any)
-	if gpu["utilization_percent"] != 42.0 || gpu["model"] != "Apple M1 Max" {
+	if gpu["utilization_percent"] != 42.0 || gpu["model"] != "Example GPU" {
 		t.Fatalf("gpu = %#v", gpu)
 	}
 	memory := reading["memory"].(map[string]any)
@@ -545,6 +546,54 @@ func TestModelControlForwardsLoadAndUnload(t *testing.T) {
 	}
 	if bodies[0]["model"] != "local-llm" || bodies[1]["instance_id"] != "local-llm" {
 		t.Fatalf("upstream bodies = %#v", bodies)
+	}
+}
+
+func TestModelControlRecordsALoadTimeout(t *testing.T) {
+	release := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer backend.Close()
+	defer close(release)
+
+	cfg := config.Config{Services: []config.Service{{
+		ID:      "lmstudio",
+		Name:    "LM Studio",
+		Kind:    "http",
+		Actions: []string{"models", "load"},
+		Models:  &config.ModelsConfig{URL: backend.URL + "/api/v0/models", TimeoutMS: 1000, LoadTimeoutMS: 500},
+	}}}
+
+	server := New(cfg, map[string][]byte{"nlp-test-1": []byte("01234567890123456789012345678901")}, &testReplay{seen: map[string]bool{}}, nil)
+	server.Now = func() time.Time { return time.Unix(1763139200, 0).UTC() }
+	store, _, err := operations.Open(filepath.Join(t.TempDir(), "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Operations = store
+
+	httpServer := httptest.NewServer(server.Handler())
+	defer httpServer.Close()
+
+	load := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440020", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a20", `{"model":"local-llm"}`)
+	if load.StatusCode != http.StatusAccepted {
+		t.Fatalf("load status = %d: %s", load.StatusCode, readRaw(t, load))
+	}
+	loadID := readJSON(t, load)["operation"].(map[string]any)["id"].(string)
+
+	terminal := waitForModelOperation(t, httpServer.URL, loadID, 3*time.Second)
+	if terminal["state"] != "failed" {
+		t.Fatalf("load operation = %#v", terminal)
+	}
+	if terminal["error_code"] != "upstream_timeout" {
+		t.Fatalf("error code = %#v, want upstream_timeout", terminal["error_code"])
+	}
+	if terminal["message"] != inventory.LoadTimeoutMessage {
+		t.Fatalf("message = %#v, want the load timeout message", terminal["message"])
 	}
 }
 

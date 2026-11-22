@@ -6,6 +6,7 @@
 #   - builds the agent, a dummy HTTP service, and a signed smoke client
 #   - installs the agent through packaging/install-agent.sh
 #   - verifies unsigned rejection and signed host/services/health calls
+#   - drives a delayed LM Studio load and verifies the terminal timeout
 #
 # It never uses privilege elevation and never touches the real agent label.
 
@@ -101,6 +102,7 @@ listen = "127.0.0.1:$AGENT_PORT"
 tls_cert_file = "$AGENT_HOME/certs/agent.crt"
 tls_key_file = "$AGENT_HOME/certs/agent.key"
 nonce_file = "$AGENT_HOME/nonces.jsonl"
+operation_file = "$TEST_ROOT/operations.json"
 audit_file = "$TEST_ROOT/audit.jsonl"
 
 [[keys]]
@@ -117,6 +119,17 @@ actions = ["health"]
 url = "http://127.0.0.1:$DUMMY_PORT/health"
 expected_status = 200
 timeout_ms = 2000
+
+[[services]]
+id = "smoke-models"
+name = "Smoke LM Studio"
+kind = "http"
+actions = ["models", "load"]
+
+[services.models]
+url = "http://127.0.0.1:$DUMMY_PORT/api/v0/models"
+timeout_ms = 2000
+load_timeout_ms = 5000
 
 [[services]]
 id = "smoke-launchd"
@@ -145,6 +158,8 @@ cat > "$DUMMY_PLIST" <<EOF
         <string>$TEST_ROOT/dummy</string>
         <string>-addr</string>
         <string>127.0.0.1:$DUMMY_PORT</string>
+        <string>-load-delay</string>
+        <string>30s</string>
     </array>
     <key>RunAtLoad</key>
     <false/>
@@ -238,6 +253,7 @@ printf 'Exercising signed read-only endpoints...\n'
     -key-id nlp-smoke-1 \
     -secret-file "$AGENT_HOME/keys/nlp-smoke-1" \
     -http-service smoke-http \
-    -launchd-service smoke-launchd
+    -launchd-service smoke-launchd \
+    -models-service smoke-models
 
 printf 'Install smoke test: OK\n'

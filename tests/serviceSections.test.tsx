@@ -532,7 +532,13 @@ describe('service page sections', () => {
         await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
 
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, null, false);
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, {
+                contextLength: null,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
         });
         await waitFor(() => {
             expect(getAdminLmStudioModels).toHaveBeenCalledTimes(2);
@@ -637,7 +643,13 @@ describe('service page sections', () => {
         await user.click(screen.getByRole('button', { name: 'Load local-llm anyway' }));
 
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, null, false);
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
+                contextLength: null,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
         });
     });
 
@@ -666,7 +678,13 @@ describe('service page sections', () => {
 
         await user.click(screen.getByRole('button', { name: 'Load anyway' }));
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, null, false);
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
+                contextLength: null,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
         });
     });
 
@@ -744,7 +762,7 @@ describe('service page sections', () => {
         expect(screen.getByText(/8,192 max context/)).toBeInTheDocument();
     });
 
-    it('sends context length and flash attention with a load', async () => {
+    it('sends the load settings with a load', async () => {
         const user = userEvent.setup();
         vi.mocked(getAdminLmStudioModels).mockResolvedValue({
             message: null,
@@ -763,11 +781,48 @@ describe('service page sections', () => {
         renderSection(<LmStudioModelsSection serviceId={2} />);
 
         await user.type(await screen.findByLabelText('Context length for local-llm'), '65536');
+        await user.type(screen.getByLabelText('Eval batch size for local-llm'), '512');
+        await user.type(screen.getByLabelText('Expert count for local-llm'), '8');
         await user.click(screen.getByLabelText('Flash attention'));
+        await user.selectOptions(screen.getByLabelText('KV cache placement for local-llm'), 'gpu');
         await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
 
         await waitFor(() => {
-            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, 65536, true);
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, {
+                contextLength: 65536,
+                flashAttention: true,
+                evalBatchSize: 512,
+                numExperts: 8,
+                offloadKvCacheToGpu: true,
+            });
+        });
+    });
+
+    it('keeps the KV cache on the CPU when RAM is selected', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                { id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null },
+            ],
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.selectOptions(
+            await screen.findByLabelText('KV cache placement for local-llm'),
+            'cpu'
+        );
+        await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, {
+                contextLength: null,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: false,
+            });
         });
     });
 

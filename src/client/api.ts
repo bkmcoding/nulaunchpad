@@ -167,13 +167,27 @@ export async function getAdminLmStudioModels(serviceId: number): Promise<LmStudi
     return data;
 }
 
+export type LmStudioLoadOptions = {
+    contextLength?: number | null;
+    flashAttention?: boolean;
+    evalBatchSize?: number | null;
+    numExperts?: number | null;
+    offloadKvCacheToGpu?: boolean | null;
+};
+
 export async function loadAdminLmStudioModel(
     serviceId: number,
     model: string,
     override = false,
-    contextLength: number | null = null,
-    flashAttention = false
+    options: LmStudioLoadOptions = {}
 ): Promise<LmStudioControlResponse> {
+    const {
+        contextLength = null,
+        flashAttention = false,
+        evalBatchSize = null,
+        numExperts = null,
+        offloadKvCacheToGpu = null,
+    } = options;
     const { data } = await http.post<LmStudioControlResponse>(
         `/api/admin/extensions/nulaunchpad/services/${serviceId}/lmstudio-models/load`,
         {
@@ -181,6 +195,9 @@ export async function loadAdminLmStudioModel(
             override,
             ...(contextLength === null ? {} : { context_length: contextLength }),
             ...(flashAttention ? { flash_attention: true } : {}),
+            ...(evalBatchSize === null ? {} : { eval_batch_size: evalBatchSize }),
+            ...(numExperts === null ? {} : { num_experts: numExperts }),
+            ...(offloadKvCacheToGpu === null ? {} : { offload_kv_cache_to_gpu: offloadKvCacheToGpu }),
         }
     );
 

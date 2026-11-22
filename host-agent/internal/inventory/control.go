@@ -37,10 +37,13 @@ const LoadTimeoutMessage = "LM Studio did not answer before the load timeout. Th
 const UnloadTimeoutMessage = "LM Studio did not answer before the unload timeout. The model may still be loaded."
 
 // LoadOptions carries the optional LM Studio load settings a caller may pass
-// through. Both are omitted from the upstream body when unset.
+// through. Each setting is omitted from the upstream body when unset.
 type LoadOptions struct {
-	ContextLength  *int64
-	FlashAttention *bool
+	ContextLength       *int64
+	FlashAttention      *bool
+	EvalBatchSize       *int64
+	NumExperts          *int64
+	OffloadKVCacheToGPU *bool
 }
 
 // ControlResult is the allowlisted view of an LM Studio load or unload
@@ -67,6 +70,15 @@ func (s Source) Load(ctx context.Context, target config.ModelsConfig, model stri
 	}
 	if options.FlashAttention != nil {
 		payload["flash_attention"] = *options.FlashAttention
+	}
+	if options.EvalBatchSize != nil {
+		payload["eval_batch_size"] = *options.EvalBatchSize
+	}
+	if options.NumExperts != nil {
+		payload["num_experts"] = *options.NumExperts
+	}
+	if options.OffloadKVCacheToGPU != nil {
+		payload["offload_kv_cache_to_gpu"] = *options.OffloadKVCacheToGPU
 	}
 	status, instanceID, loadTime, message := s.post(
 		ctx, target, loadPath, payload, target.EffectiveLoadTimeoutMS(), LoadTimeoutMessage,

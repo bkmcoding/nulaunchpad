@@ -6,6 +6,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use NuLaunchpad\Models\LaunchpadService;
 use NuLaunchpad\Services\Agent\AgentException;
+use NuLaunchpad\Services\LiteLlm\LmStudioLoadOptions;
 use NuLaunchpad\Services\LiteLlm\LmStudioModelService;
 use Pterodactyl\Services\Extensions\ExtensionSettingsRegistry;
 
@@ -87,12 +88,22 @@ class LmStudioModelControlController
             $rules['override'] = ['sometimes', 'boolean'];
             $rules['context_length'] = ['sometimes', 'integer', 'min:1', 'max:'.LmStudioModelService::MAX_CONTEXT_LENGTH];
             $rules['flash_attention'] = ['sometimes', 'boolean'];
+            $rules['eval_batch_size'] = ['sometimes', 'integer', 'min:1'];
+            $rules['num_experts'] = ['sometimes', 'integer', 'min:1'];
+            $rules['offload_kv_cache_to_gpu'] = ['sometimes', 'boolean'];
         }
         $validated = $request->validate($rules);
         $identifier = (string) $validated[$field];
         $override = (bool) ($validated['override'] ?? false);
-        $contextLength = isset($validated['context_length']) ? (int) $validated['context_length'] : null;
-        $flashAttention = (bool) ($validated['flash_attention'] ?? false);
+        $options = new LmStudioLoadOptions(
+            contextLength: array_key_exists('context_length', $validated) ? (int) $validated['context_length'] : null,
+            flashAttention: (bool) ($validated['flash_attention'] ?? false),
+            evalBatchSize: array_key_exists('eval_batch_size', $validated) ? (int) $validated['eval_batch_size'] : null,
+            numExperts: array_key_exists('num_experts', $validated) ? (int) $validated['num_experts'] : null,
+            offloadKvCacheToGpu: array_key_exists('offload_kv_cache_to_gpu', $validated)
+                ? (bool) $validated['offload_kv_cache_to_gpu']
+                : null,
+        );
 
         if ($action === 'load') {
             $conflict = $this->models->memoryConflict($settings, $identifier, $override);
@@ -104,7 +115,7 @@ class LmStudioModelControlController
 
         try {
             $result = $action === 'load'
-                ? $this->models->load($settings, $identifier, $contextLength, $flashAttention)
+                ? $this->models->load($settings, $identifier, $options)
                 : $this->models->unload($settings, $identifier);
         } catch (AgentException $exception) {
             return $this->error(

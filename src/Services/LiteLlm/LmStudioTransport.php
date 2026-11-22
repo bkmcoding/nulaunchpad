@@ -13,14 +13,13 @@ interface LmStudioTransport
     /**
      * Load one downloaded model into memory (LM Studio 0.4.0 or newer).
      * The timeout is the Panel's configured model load timeout; the optional
-     * context length and flash-attention flag map to LM Studio's load fields.
+     * settings map to LM Studio's load fields.
      */
     public function loadModel(
         string $baseUrl,
         string $model,
         int $timeoutMs,
-        ?int $contextLength = null,
-        bool $flashAttention = false,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): LiteLlmResponse;
 
     /**

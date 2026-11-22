@@ -8,6 +8,7 @@ import {
     getAdminLmStudioModels,
     loadAdminLmStudioModel,
     unloadAdminLmStudioModel,
+    type LmStudioLoadOptions,
 } from '../../api';
 import { apiErrorMessage, formatBytes, lmStudioRoutingCoverage, pressureLabel } from '../../logic';
 import type {
@@ -20,16 +21,29 @@ import type {
 import { ServiceSection } from './ServicePrimitives';
 
 type TrackedOperation = { id: string; action: 'load' | 'unload'; model: string };
-type LoadRequest = {
-    model: string;
-    override: boolean;
-    contextLength: number | null;
+type LoadRequest = { model: string; override: boolean; options: LmStudioLoadOptions };
+type LoadDraft = {
+    contextLength: string;
+    evalBatchSize: string;
+    numExperts: string;
     flashAttention: boolean;
+    offloadKvCache: 'default' | 'gpu' | 'cpu';
 };
-type LoadDraft = { contextLength: string; flashAttention: boolean };
 type FitConflict = { request: LoadRequest; message: string };
 
-const EMPTY_DRAFT: LoadDraft = { contextLength: '', flashAttention: false };
+const EMPTY_DRAFT: LoadDraft = {
+    contextLength: '',
+    evalBatchSize: '',
+    numExperts: '',
+    flashAttention: false,
+    offloadKvCache: 'default',
+};
+
+function optionalInt(value: string): number | null {
+    const parsed = Number(value);
+
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
 
 function isTerminalOperation(state: LmStudioOperationState): boolean {
     return state === 'succeeded' || state === 'failed' || state === 'noop' || state === 'unknown';
@@ -79,14 +93,22 @@ export function LmStudioModelsSection({
         }));
     };
     const loadPayload = (model: LmStudioModel, override: boolean): LoadRequest => {
-        // The Panel caps this at the model maximum; the input's max is a hint.
-        const contextLength = Number.parseInt(draftFor(model).contextLength, 10);
+        const draft = draftFor(model);
 
         return {
             model: model.id,
             override,
-            contextLength: Number.isInteger(contextLength) && contextLength > 0 ? contextLength : null,
-            flashAttention: draftFor(model).flashAttention,
+            options: {
+                // The Panel caps the context length at the model maximum; the
+                // input's max is a hint.
+                contextLength: optionalInt(draft.contextLength),
+                flashAttention: draft.flashAttention,
+                evalBatchSize: optionalInt(draft.evalBatchSize),
+                numExperts: optionalInt(draft.numExperts),
+                offloadKvCacheToGpu: draft.offloadKvCache === 'default'
+                    ? null
+                    : draft.offloadKvCache === 'gpu',
+            },
         };
     };
     const refreshInventory = () => queryClient.invalidateQueries({
@@ -112,8 +134,8 @@ export function LmStudioModelsSection({
         void refreshInventory();
     };
     const load = useMutation({
-        mutationFn: ({ model, override, contextLength, flashAttention }: LoadRequest) =>
-            loadAdminLmStudioModel(serviceId, model, override, contextLength, flashAttention),
+        mutationFn: ({ model, override, options }: LoadRequest) =>
+            loadAdminLmStudioModel(serviceId, model, override, options),
         onMutate: () => {
             setConflict(null);
             setFitConflict(null);
@@ -345,10 +367,10 @@ export function LmStudioModelsSection({
                         <table className="nlp:w-full nlp:table-fixed nlp:text-left nlp:text-xs">
                             <thead className="nlp:bg-sunken/40 nlp:text-muted-foreground">
                                 <tr>
-                                    <th scope="col" className="nlp:w-[40%] nlp:px-3 nlp:py-2 nlp:font-medium">Model</th>
-                                    <th scope="col" className="nlp:w-[16%] nlp:px-3 nlp:py-2 nlp:font-medium">State</th>
+                                    <th scope="col" className="nlp:w-[34%] nlp:px-3 nlp:py-2 nlp:font-medium">Model</th>
+                                    <th scope="col" className="nlp:w-[12%] nlp:px-3 nlp:py-2 nlp:font-medium">State</th>
                                     <th scope="col" className="nlp:px-3 nlp:py-2 nlp:font-medium">Details</th>
-                                    <th scope="col" className="nlp:w-[16%] nlp:px-3 nlp:py-2 nlp:text-right nlp:font-medium">
+                                    <th scope="col" className="nlp:w-[28%] nlp:px-3 nlp:py-2 nlp:text-right nlp:font-medium">
                                         Actions
                                     </th>
                                 </tr>
@@ -434,11 +456,46 @@ export function LmStudioModelsSection({
                                                                 className="nlp:w-28"
                                                                 onChange={(event) => updateDraft(model, { contextLength: event.target.value })}
                                                             />
+                                                            <Input
+                                                                type="number"
+                                                                min={1}
+                                                                step={1}
+                                                                value={draft.evalBatchSize}
+                                                                placeholder="Eval batch"
+                                                                aria-label={`Eval batch size for ${model.id}`}
+                                                                className="nlp:w-24"
+                                                                onChange={(event) => updateDraft(model, { evalBatchSize: event.target.value })}
+                                                            />
+                                                            <Input
+                                                                type="number"
+                                                                min={1}
+                                                                step={1}
+                                                                value={draft.numExperts}
+                                                                placeholder="Experts"
+                                                                aria-label={`Expert count for ${model.id}`}
+                                                                className="nlp:w-20"
+                                                                onChange={(event) => updateDraft(model, { numExperts: event.target.value })}
+                                                            />
                                                             <Switch
                                                                 checked={draft.flashAttention}
                                                                 onChange={(checked) => updateDraft(model, { flashAttention: checked })}
                                                                 label="Flash attention"
                                                             />
+                                                            <label className="nlp:flex nlp:items-center nlp:gap-1 nlp:text-xs nlp:text-muted-foreground">
+                                                                <span>KV cache</span>
+                                                                <select
+                                                                    value={draft.offloadKvCache}
+                                                                    aria-label={`KV cache placement for ${model.id}`}
+                                                                    className="nlp:h-8 nlp:rounded-md nlp:border nlp:border-border nlp:bg-background nlp:px-2 nlp:text-xs"
+                                                                    onChange={(event) => updateDraft(model, {
+                                                                        offloadKvCache: event.target.value as LoadDraft['offloadKvCache'],
+                                                                    })}
+                                                                >
+                                                                    <option value="default">Default</option>
+                                                                    <option value="gpu">GPU</option>
+                                                                    <option value="cpu">RAM</option>
+                                                                </select>
+                                                            </label>
                                                         </div>
                                                         <Button
                                                             size="xsmall"

@@ -119,6 +119,7 @@ namespace {
     require __DIR__.'/../../src/Services/ApiKeyVault.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmResponse.php';
     require __DIR__.'/../../src/Services/LiteLlm/LiteLlmTransport.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LmStudioLoadOptions.php';
     require __DIR__.'/../../src/Services/LiteLlm/LmStudioTransport.php';
     require __DIR__.'/../../src/Services/LiteLlm/CurlLiteLlmTransport.php';
     require __DIR__.'/../../src/Services/Agent/AgentException.php';
@@ -154,6 +155,7 @@ namespace {
     use NuLaunchpad\Services\LiteLlm\LiteLlmGatewayService;
     use NuLaunchpad\Services\LiteLlm\LiteLlmKeyException;
     use NuLaunchpad\Services\LiteLlm\LiteLlmKeyService;
+    use NuLaunchpad\Services\LiteLlm\LmStudioLoadOptions;
     use NuLaunchpad\Services\LiteLlm\LmStudioModelService;
     use NuLaunchpad\Services\LiteLlm\LmStudioTransport;
     use NuLaunchpad\Services\LiteLlm\LiteLlmResponse;
@@ -190,7 +192,7 @@ namespace {
         /** @var list<int> */
         public array $loadTimeouts = [];
 
-        /** @var list<array{context_length: int|null, flash_attention: bool}> */
+        /** @var list<array<string, int|bool>> */
         public array $loadOptions = [];
 
         /** @var list<LiteLlmResponse> */
@@ -207,12 +209,11 @@ namespace {
             string $baseUrl,
             string $model,
             int $timeoutMs,
-            ?int $contextLength = null,
-            bool $flashAttention = false,
+            LmStudioLoadOptions $options = new LmStudioLoadOptions(),
         ): LiteLlmResponse {
             $this->controlCalls[] = ['action' => 'load', 'base' => $baseUrl, 'identifier' => $model];
             $this->loadTimeouts[] = $timeoutMs;
-            $this->loadOptions[] = ['context_length' => $contextLength, 'flash_attention' => $flashAttention];
+            $this->loadOptions[] = $options->payload();
 
             return array_shift($this->controlResponses) ?? new LiteLlmResponse(0, '', 0, 'transport_error');
         }
@@ -323,18 +324,17 @@ namespace {
 
         public ?AgentException $controlError = null;
 
-        /** @var list<array{context_length: int|null, flash_attention: bool}> */
+        /** @var list<array<string, int|bool>> */
         public array $controlOptions = [];
 
         public function startModelControl(
             string $serviceId,
             string $action,
             string $identifier,
-            ?int $contextLength = null,
-            bool $flashAttention = false,
+            LmStudioLoadOptions $options = new LmStudioLoadOptions(),
         ): AgentOperation {
             $this->controlCalls[] = ['action' => $action, 'service' => $serviceId, 'identifier' => $identifier];
-            $this->controlOptions[] = ['context_length' => $contextLength, 'flash_attention' => $flashAttention];
+            $this->controlOptions[] = $options->payload();
 
             if ($this->controlError !== null) {
                 throw $this->controlError;
@@ -1606,7 +1606,7 @@ PHP;
         assertSame([10000, 600000], $http->loadTimeouts);
     });
 
-    test('LM Studio direct load forwards context length and flash attention', function (): void {
+    test('LM Studio direct load forwards the optional load settings', function (): void {
         ExtensionSettingsRegistry::$settings = [
             'agent_lmstudio_service_id' => '',
             'lmstudio_base_url' => 'http://127.0.0.1:1234',
@@ -1623,15 +1623,27 @@ PHP;
         ], JSON_THROW_ON_ERROR), 5);
         $http->controlResponses[] = new LiteLlmResponse(200, '{"instance_id":"local-llm","status":"loaded"}', 5);
 
-        (new LmStudioModelService($http))->load(settings(), 'local-llm', 65536, true);
+        (new LmStudioModelService($http))->load(settings(), 'local-llm', new LmStudioLoadOptions(
+            contextLength: 65536,
+            flashAttention: true,
+            evalBatchSize: 512,
+            numExperts: 8,
+            offloadKvCacheToGpu: false,
+        ));
 
         assertSame(
-            [['context_length' => 32768, 'flash_attention' => true]],
+            [[
+                'context_length' => 32768,
+                'flash_attention' => true,
+                'eval_batch_size' => 512,
+                'num_experts' => 8,
+                'offload_kv_cache_to_gpu' => false,
+            ]],
             $http->loadOptions,
         );
     });
 
-    test('LM Studio agent load forwards context length and flash attention', function (): void {
+    test('LM Studio agent load forwards the optional load settings', function (): void {
         ExtensionSettingsRegistry::$settings = [
             'agent_lmstudio_service_id' => 'lmstudio',
         ];
@@ -1648,15 +1660,27 @@ PHP;
             ]],
         ];
 
-        (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->load(settings(), 'local-llm', 16384, true);
+        (new LmStudioModelService(new FakeLiteLlmTransport(), $agent))->load(settings(), 'local-llm', new LmStudioLoadOptions(
+            contextLength: 16384,
+            flashAttention: true,
+            evalBatchSize: 256,
+            numExperts: 4,
+            offloadKvCacheToGpu: true,
+        ));
 
         assertSame(
-            [['context_length' => 8192, 'flash_attention' => true]],
+            [[
+                'context_length' => 8192,
+                'flash_attention' => true,
+                'eval_batch_size' => 256,
+                'num_experts' => 4,
+                'offload_kv_cache_to_gpu' => true,
+            ]],
             $agent->controlOptions,
         );
     });
 
-    test('LM Studio model load controller forwards context length and flash attention', function (): void {
+    test('LM Studio model load controller forwards the optional load settings', function (): void {
         ExtensionSettingsRegistry::$settings = [
             'agent_lmstudio_service_id' => 'lmstudio',
         ];
@@ -1676,18 +1700,31 @@ PHP;
             new LmStudioModelService(new FakeLiteLlmTransport(), $agent),
         );
 
-        $response = $controller->load(
-            new \Illuminate\Http\Request(
-                new class { public bool $root_admin = true; },
-                ['model' => 'local-llm', 'context_length' => 100000, 'flash_attention' => true],
-            ),
-            service('sk-test'),
-            settings(),
+        $request = new \Illuminate\Http\Request(
+            new class { public bool $root_admin = true; },
+            [
+                'model' => 'local-llm',
+                'context_length' => 100000,
+                'flash_attention' => true,
+                'eval_batch_size' => 512,
+                'num_experts' => 8,
+                'offload_kv_cache_to_gpu' => false,
+            ],
         );
+        $response = $controller->load($request, service('sk-test'), settings());
 
         assertSame(202, $response->getStatusCode());
+        assertSame(['sometimes', 'integer', 'min:1'], $request->rules['eval_batch_size']);
+        assertSame(['sometimes', 'integer', 'min:1'], $request->rules['num_experts']);
+        assertSame(['sometimes', 'boolean'], $request->rules['offload_kv_cache_to_gpu']);
         assertSame(
-            [['context_length' => 4096, 'flash_attention' => true]],
+            [[
+                'context_length' => 4096,
+                'flash_attention' => true,
+                'eval_batch_size' => 512,
+                'num_experts' => 8,
+                'offload_kv_cache_to_gpu' => false,
+            ]],
             $agent->controlOptions,
         );
     });

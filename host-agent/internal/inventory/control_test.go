@@ -143,7 +143,7 @@ func TestLoadMapsADownloadedModelAndReturnsItsInstance(t *testing.T) {
 	}
 }
 
-func TestLoadSendsContextLengthAndFlashAttention(t *testing.T) {
+func TestLoadSendsOptionalSettings(t *testing.T) {
 	var body map[string]any
 	target := controlTarget(t, func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -156,15 +156,25 @@ func TestLoadSendsContextLengthAndFlashAttention(t *testing.T) {
 
 	contextLength := int64(32768)
 	flashAttention := true
+	evalBatchSize := int64(512)
+	numExperts := int64(8)
+	offloadKVCacheToGPU := false
 	_, message := NewSource().Load(context.Background(), target, "local-llm", LoadOptions{
-		ContextLength:  &contextLength,
-		FlashAttention: &flashAttention,
+		ContextLength:       &contextLength,
+		FlashAttention:      &flashAttention,
+		EvalBatchSize:       &evalBatchSize,
+		NumExperts:          &numExperts,
+		OffloadKVCacheToGPU: &offloadKVCacheToGPU,
 	})
 
 	if message != "" {
 		t.Fatalf("unexpected message: %s", message)
 	}
-	if body["context_length"] != float64(32768) || body["flash_attention"] != true {
+	if body["context_length"] != float64(32768) ||
+		body["flash_attention"] != true ||
+		body["eval_batch_size"] != float64(512) ||
+		body["num_experts"] != float64(8) ||
+		body["offload_kv_cache_to_gpu"] != false {
 		t.Fatalf("load body = %#v", body)
 	}
 }

@@ -124,14 +124,28 @@ describe('loadAdminLmStudioModel', () => {
         );
     });
 
-    it('sends context length and flash attention when provided', async () => {
+    it('sends the optional load settings when provided', async () => {
         post.mockResolvedValueOnce({ data: { operation: null, result: null } });
 
-        await loadAdminLmStudioModel(7, 'local-llm', false, 4096, true);
+        await loadAdminLmStudioModel(7, 'local-llm', false, {
+            contextLength: 4096,
+            flashAttention: true,
+            evalBatchSize: 512,
+            numExperts: 8,
+            offloadKvCacheToGpu: false,
+        });
 
         expect(post).toHaveBeenCalledWith(
             '/api/admin/extensions/nulaunchpad/services/7/lmstudio-models/load',
-            { model: 'local-llm', override: false, context_length: 4096, flash_attention: true }
+            {
+                model: 'local-llm',
+                override: false,
+                context_length: 4096,
+                flash_attention: true,
+                eval_batch_size: 512,
+                num_experts: 8,
+                offload_kv_cache_to_gpu: false,
+            }
         );
     });
 });

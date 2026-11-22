@@ -8,6 +8,7 @@ require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentSigner.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentConfig.php';
 require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
+require __DIR__.'/../../src/Services/LiteLlm/LmStudioLoadOptions.php';
 require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
 require __DIR__.'/../../src/Services/Agent/HostAgentClient.php';
 require __DIR__.'/../../src/Services/Agent/AgentDiscoveryService.php';
@@ -19,6 +20,7 @@ use NuLaunchpad\Services\Agent\AgentTransport;
 use NuLaunchpad\Services\Agent\HostAgentClient;
 use NuLaunchpad\Services\Agent\HostAgentConfig;
 use NuLaunchpad\Services\Agent\HostAgentSigner;
+use NuLaunchpad\Services\LiteLlm\LmStudioLoadOptions;
 
 final class FakeTransport implements AgentTransport
 {
@@ -280,13 +282,22 @@ $modelControlTransport = new class implements AgentTransport {
 };
 
 $controlClient = new HostAgentClient($config, $modelControlTransport);
-$loadOperation = $controlClient->startModelControl('lmstudio', 'load', 'local-llm');
+$loadOperation = $controlClient->startModelControl('lmstudio', 'load', 'local-llm', new LmStudioLoadOptions(
+    contextLength: 32768,
+    flashAttention: true,
+    evalBatchSize: 512,
+    numExperts: 8,
+    offloadKvCacheToGpu: false,
+));
 $controlRequest = $modelControlTransport->requests[0];
 $controlPath = parse_url($controlRequest['url'], PHP_URL_PATH);
 
 $assert($controlRequest['method'] === 'POST', 'model load was not a POST');
 $assert($controlPath === '/v1/services/lmstudio/models/load', 'model load target was '.$controlPath);
-$assert($controlRequest['body'] === '{"model":"local-llm"}', 'model load body was '.$controlRequest['body']);
+$assert(
+    $controlRequest['body'] === '{"model":"local-llm","context_length":32768,"flash_attention":true,"eval_batch_size":512,"num_experts":8,"offload_kv_cache_to_gpu":false}',
+    'model load body was '.$controlRequest['body'],
+);
 $assert($controlRequest['headers']['Content-Type'] === 'application/json', 'model load omitted the JSON content type');
 $assert(
     preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $controlRequest['headers']['Idempotency-Key'] ?? '') === 1,

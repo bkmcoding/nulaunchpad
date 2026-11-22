@@ -330,10 +330,13 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 	}
 
 	var payload struct {
-		Model          string `json:"model"`
-		InstanceID     string `json:"instance_id"`
-		ContextLength  *int64 `json:"context_length"`
-		FlashAttention *bool  `json:"flash_attention"`
+		Model               string `json:"model"`
+		InstanceID          string `json:"instance_id"`
+		ContextLength       *int64 `json:"context_length"`
+		FlashAttention      *bool  `json:"flash_attention"`
+		EvalBatchSize       *int64 `json:"eval_batch_size"`
+		NumExperts          *int64 `json:"num_experts"`
+		OffloadKVCacheToGPU *bool  `json:"offload_kv_cache_to_gpu"`
 	}
 	if len(body) == 0 || json.Unmarshal(body, &payload) != nil {
 		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "The request body must be a JSON object naming a model or instance.")
@@ -349,10 +352,20 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 		return
 	}
 
-	if action == "load" && payload.ContextLength != nil &&
-		(*payload.ContextLength < 1 || *payload.ContextLength > maxContextLength) {
-		s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "context_length must be between 1 and 10000000.")
-		return
+	if action == "load" {
+		if payload.ContextLength != nil &&
+			(*payload.ContextLength < 1 || *payload.ContextLength > maxContextLength) {
+			s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "context_length must be between 1 and 10000000.")
+			return
+		}
+		if payload.EvalBatchSize != nil && *payload.EvalBatchSize < 1 {
+			s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "eval_batch_size must be at least 1.")
+			return
+		}
+		if payload.NumExperts != nil && *payload.NumExperts < 1 {
+			s.writeError(w, verified.RequestID, http.StatusUnprocessableEntity, "invalid_request", "num_experts must be at least 1.")
+			return
+		}
 	}
 
 	if s.Operations == nil {
@@ -387,8 +400,13 @@ func (s *Server) modelControl(w http.ResponseWriter, r *http.Request, verified a
 
 	options := inventory.LoadOptions{}
 	if action == "load" {
-		options.ContextLength = payload.ContextLength
-		options.FlashAttention = payload.FlashAttention
+		options = inventory.LoadOptions{
+			ContextLength:       payload.ContextLength,
+			FlashAttention:      payload.FlashAttention,
+			EvalBatchSize:       payload.EvalBatchSize,
+			NumExperts:          payload.NumExperts,
+			OffloadKVCacheToGPU: payload.OffloadKVCacheToGPU,
+		}
 	}
 	go s.executeModelControl(operation.ID, *service.Models, action, identifier, options)
 }

@@ -678,7 +678,7 @@ func TestModelControlPassesLoadOptions(t *testing.T) {
 	httpServer := httptest.NewServer(server.Handler())
 	defer httpServer.Close()
 
-	load := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440030", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a30", `{"model":"local-llm","context_length":32768,"flash_attention":true}`)
+	load := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440030", testNonce(t), "8f14e45f-ceea-467f-a8d3-1b1f0f0b7a30", `{"model":"local-llm","context_length":32768,"flash_attention":true,"eval_batch_size":512,"num_experts":8,"offload_kv_cache_to_gpu":false}`)
 	if load.StatusCode != http.StatusAccepted {
 		t.Fatalf("load status = %d: %s", load.StatusCode, readRaw(t, load))
 	}
@@ -691,7 +691,12 @@ func TestModelControlPassesLoadOptions(t *testing.T) {
 
 	select {
 	case body := <-requests:
-		if body["model"] != "local-llm" || body["context_length"] != float64(32768) || body["flash_attention"] != true {
+		if body["model"] != "local-llm" ||
+			body["context_length"] != float64(32768) ||
+			body["flash_attention"] != true ||
+			body["eval_batch_size"] != float64(512) ||
+			body["num_experts"] != float64(8) ||
+			body["offload_kv_cache_to_gpu"] != false {
 			t.Fatalf("upstream load body = %#v", body)
 		}
 	case <-time.After(2 * time.Second):
@@ -699,7 +704,7 @@ func TestModelControlPassesLoadOptions(t *testing.T) {
 	}
 }
 
-func TestModelControlRejectsInvalidContextLength(t *testing.T) {
+func TestModelControlRejectsInvalidLoadOptions(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"instance_id":"local-llm","status":"loaded"}`))
@@ -728,6 +733,8 @@ func TestModelControlRejectsInvalidContextLength(t *testing.T) {
 	for index, body := range []string{
 		`{"model":"local-llm","context_length":0}`,
 		`{"model":"local-llm","context_length":10000001}`,
+		`{"model":"local-llm","eval_batch_size":0}`,
+		`{"model":"local-llm","num_experts":0}`,
 	} {
 		requestID := fmt.Sprintf("8f14e45f-ceea-467f-a8d3-1b1f0f0b7a3%d", index)
 		response := doSignedModelControl(t, httpServer.URL, "/v1/services/lmstudio/models/load", "550e8400-e29b-41d4-a716-446655440031", testNonce(t), requestID, body)

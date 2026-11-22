@@ -198,8 +198,13 @@ ignores the KV cache, which grows with the context length. If the model still
 cannot fit, the Models tab shows the estimate and marks the row **Won't fit in
 <usable> usable** (for example, **Won't fit in 30.0 GiB usable**).
 **Load anyway** explicitly overrides the fit check and queues the model. A load
-can also pass `context_length`, capped at the model's reported maximum, and
-`flash_attention`; both reach LM Studio through the agent or directly.
+can also pass `context_length`, capped at the model's reported maximum;
+`flash_attention`; `eval_batch_size` and `num_experts`; and an
+`offload_kv_cache_to_gpu` choice. Each reaches LM Studio through the agent or
+directly, and leaving it unset leaves LM Studio's default in place. Keeping the
+KV cache on the CPU (`offload_kv_cache_to_gpu: false`) lowers GPU memory use at
+the cost of slower attention, but the fit estimate still compares only the model
+file size with usable memory.
 The host agent's own `models.load_timeout_ms` (180000 ms by default) bounds its
 background load and unload, and the Models tab shows that effective value. The
 Panel's `agent_model_load_timeout_ms` applies only to direct loads; a direct

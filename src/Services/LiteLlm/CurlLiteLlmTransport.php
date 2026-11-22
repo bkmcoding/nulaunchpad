@@ -26,18 +26,16 @@ final class CurlLiteLlmTransport implements LiteLlmTransport, LmStudioTransport
         string $baseUrl,
         string $model,
         int $timeoutMs,
-        ?int $contextLength = null,
-        bool $flashAttention = false,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): LiteLlmResponse {
-        $payload = ['model' => $model];
-        if ($contextLength !== null) {
-            $payload['context_length'] = $contextLength;
-        }
-        if ($flashAttention) {
-            $payload['flash_attention'] = true;
-        }
-
-        return $this->send('POST', $baseUrl, '/api/v1/models/load', null, $payload, $timeoutMs);
+        return $this->send(
+            'POST',
+            $baseUrl,
+            '/api/v1/models/load',
+            null,
+            ['model' => $model] + $options->payload(),
+            $timeoutMs,
+        );
     }
 
     /**

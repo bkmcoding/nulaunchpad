@@ -2,6 +2,8 @@
 
 namespace NuLaunchpad\Services\Agent;
 
+use NuLaunchpad\Services\LiteLlm\LmStudioLoadOptions;
+
 interface AgentInventoryClient
 {
     /**
@@ -23,8 +25,7 @@ interface AgentInventoryClient
         string $serviceId,
         string $action,
         string $identifier,
-        ?int $contextLength = null,
-        bool $flashAttention = false,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): AgentOperation;
 
     public function modelOperation(string $operationId): AgentOperation;

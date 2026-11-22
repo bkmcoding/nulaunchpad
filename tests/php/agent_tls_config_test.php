@@ -24,6 +24,7 @@ namespace {
     require __DIR__.'/../../src/Services/Agent/AgentException.php';
     require __DIR__.'/../../src/Services/Agent/AgentResponse.php';
     require __DIR__.'/../../src/Services/Agent/AgentOperation.php';
+    require __DIR__.'/../../src/Services/LiteLlm/LmStudioLoadOptions.php';
     require __DIR__.'/../../src/Services/Agent/AgentInventoryClient.php';
     require __DIR__.'/../../src/Services/Agent/AgentTransport.php';
     require __DIR__.'/../../src/Services/Agent/CurlAgentTransport.php';

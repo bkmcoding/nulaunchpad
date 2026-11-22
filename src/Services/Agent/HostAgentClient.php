@@ -3,6 +3,7 @@
 namespace NuLaunchpad\Services\Agent;
 
 use JsonException;
+use NuLaunchpad\Services\LiteLlm\LmStudioLoadOptions;
 
 final class HostAgentClient implements AgentInventoryClient
 {
@@ -75,8 +76,7 @@ final class HostAgentClient implements AgentInventoryClient
         string $serviceId,
         string $action,
         string $identifier,
-        ?int $contextLength = null,
-        bool $flashAttention = false,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): AgentOperation {
         if (! in_array($action, ['load', 'unload'], true)) {
             throw new AgentException('invalid_action', 'Only load and unload are supported.', 422);
@@ -84,17 +84,9 @@ final class HostAgentClient implements AgentInventoryClient
 
         $this->assertServiceId($serviceId);
 
-        if ($action === 'load') {
-            $payload = ['model' => $this->identifier($identifier)];
-            if ($contextLength !== null) {
-                $payload['context_length'] = $contextLength;
-            }
-            if ($flashAttention) {
-                $payload['flash_attention'] = true;
-            }
-        } else {
-            $payload = ['instance_id' => $this->identifier($identifier)];
-        }
+        $payload = $action === 'load'
+            ? ['model' => $this->identifier($identifier)] + $options->payload()
+            : ['instance_id' => $this->identifier($identifier)];
         $requestId = HostAgentSigner::requestId();
 
         $response = $this->request(

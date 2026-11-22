@@ -108,16 +108,9 @@ final class LmStudioModelService
     public function load(
         ExtensionSettingsRegistry $settings,
         string $model,
-        ?int $contextLength = null,
-        bool $flashAttention = false,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): array {
-        return $this->control(
-            $settings,
-            'load',
-            $model,
-            $this->clampContextLength($settings, $model, $contextLength),
-            $flashAttention,
-        );
+        return $this->control($settings, 'load', $model, $this->clampContext($settings, $model, $options));
     }
 
     /**
@@ -293,13 +286,13 @@ final class LmStudioModelService
      * when a context length was supplied, so an ordinary load does not pay
      * for an extra round trip.
      */
-    private function clampContextLength(
+    private function clampContext(
         ExtensionSettingsRegistry $settings,
         string $model,
-        ?int $contextLength,
-    ): ?int {
-        if ($contextLength === null) {
-            return null;
+        LmStudioLoadOptions $options,
+    ): LmStudioLoadOptions {
+        if ($options->contextLength === null) {
+            return $options;
         }
 
         $inventory = $this->inventory($settings);
@@ -309,11 +302,13 @@ final class LmStudioModelService
                 && ($entry['id'] ?? null) === $model
                 && is_numeric($entry['max_context_length'] ?? null)
                 && (int) $entry['max_context_length'] > 0) {
-                return min($contextLength, (int) $entry['max_context_length']);
+                return $options->withContextLength(
+                    min($options->contextLength, (int) $entry['max_context_length']),
+                );
             }
         }
 
-        return $contextLength;
+        return $options;
     }
 
     /**
@@ -332,8 +327,7 @@ final class LmStudioModelService
         ExtensionSettingsRegistry $settings,
         string $action,
         string $identifier,
-        ?int $contextLength = null,
-        bool $flashAttention = false,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): array {
         $identifier = $this->text($identifier, 200);
 
@@ -345,7 +339,7 @@ final class LmStudioModelService
         $agentServiceId = $config->get('agent_lmstudio_service_id', '');
 
         if (is_string($agentServiceId) && $agentServiceId !== '') {
-            return $this->agentControl($settings, $agentServiceId, $action, $identifier, $contextLength, $flashAttention);
+            return $this->agentControl($settings, $agentServiceId, $action, $identifier, $options);
         }
 
         $base = HttpUrl::origin($config->get('lmstudio_base_url', ''));
@@ -362,7 +356,7 @@ final class LmStudioModelService
         $loadTimeout = min(self::MAX_LOAD_TIMEOUT_MS, max(self::MIN_LOAD_TIMEOUT_MS, $loadTimeout));
 
         $response = $action === 'load'
-            ? $this->transport->loadModel($base, $identifier, $loadTimeout, $contextLength, $flashAttention)
+            ? $this->transport->loadModel($base, $identifier, $loadTimeout, $options)
             : $this->transport->unloadModel($base, $identifier);
 
         if ($response->error !== null || $response->status === 0) {
@@ -434,8 +428,7 @@ final class LmStudioModelService
         string $serviceId,
         string $action,
         string $identifier,
-        ?int $contextLength = null,
-        bool $flashAttention = false,
+        LmStudioLoadOptions $options = new LmStudioLoadOptions(),
     ): array {
         try {
             $client = $this->agentClient($settings);
@@ -453,7 +446,7 @@ final class LmStudioModelService
         }
 
         try {
-            $operation = $client->startModelControl($serviceId, $action, $identifier, $contextLength, $flashAttention);
+            $operation = $client->startModelControl($serviceId, $action, $identifier, $options);
         } catch (AgentException $exception) {
             if ($exception->errorCode === 'control_in_progress') {
                 // Keep the 409 so the Panel can show the conflict instead of

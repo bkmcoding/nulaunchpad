@@ -190,30 +190,39 @@ entry and advertises `models.control`; an older agent or an older LM Studio
 build is reported in the UI instead of failing silently. Through the agent the
 load is asynchronous: the Panel gets an operation immediately, polls
 `GET /v1/operations/{id}` every two seconds, and refreshes the list when it
-finishes, so no proxy request waits for the model. Before queueing, it compares
-the model's size (from the LM Studio CLI index) with currently available host
-memory minus `agent_model_memory_reserve_mb` (2048 MiB by default, kept free for
-macOS and other applications). The estimate uses the model file size only and
-ignores the KV cache, which grows with the context length. If the model still
-cannot fit, the Models tab shows the estimate and marks the row **Won't fit in
-<usable> usable** (for example, **Won't fit in 30.0 GiB usable**).
-**Load anyway** explicitly overrides the fit check and queues the model. A load
-can also pass `context_length`, capped at the model's reported maximum;
+finishes, so no proxy request waits for the model.
+
+Clicking **Load** on an agent-managed row first runs LM Studio's own
+`lms load --estimate-only` for the drafted context (or LM Studio's default when
+the field is blank). If the estimated total fits usable memory after
+`agent_model_memory_reserve_mb` (2048 MiB by default, kept free for macOS and
+other applications), the load is queued; the Panel passes an explicit bypass of
+the older file-size check because the LM Studio estimate is more accurate. If
+the estimate exceeds usable memory, the row shows a **Memory check** panel and
+nothing is queued until **Load anyway** is clicked. If the host agent cannot
+produce an estimate, the file-size check remains the fallback and can return
+`insufficient_memory`, which also offers **Load anyway**. The file-size badge
+remains a fast preflight: it compares the model file size only and ignores the
+KV cache, while the LM Studio estimate includes the drafted context. A load can
+also pass `context_length`, capped at the model's reported maximum;
 `flash_attention`; `eval_batch_size` and `num_experts`; and an
 `offload_kv_cache_to_gpu` choice. Each reaches LM Studio through the agent or
 directly, and leaving it unset leaves LM Studio's default in place. Keeping the
 KV cache on the CPU (`offload_kv_cache_to_gpu: false`) lowers GPU memory use at
-the cost of slower attention, but the quick fit estimate still compares only the
+the cost of slower attention, but the file-size badge still compares only the
 model file size with usable memory.
 
-For a memory-aware check, use the row's **Estimate** action. It asks the host
-agent to run LM Studio's own `lms load --estimate-only` for the drafted context
-(or LM Studio's default context when the field is blank) and returns the
-estimated GPU and total memory, the context length LM Studio used, its
-confidence (often `LOW`), and its own message. The Panel compares the total with
-the same usable-memory figure and labels the result **LM Studio estimate**.
-Nothing runs until the action is clicked, so the normal model list stays fast;
-the estimate requires the host agent because the CLI runs on the model host.
+You can also run the same check without loading by using the row's **Estimate**
+action. It asks the host agent to run LM Studio's own `lms load --estimate-only`
+for the drafted context (or LM Studio's default context when the field is blank)
+and returns the estimated GPU and total memory, the context length LM Studio
+used, its confidence (often `LOW`), and its own message. The Panel compares the
+total with the same usable-memory figure and labels the result **LM Studio
+estimate**. The Load flow reuses that on-screen result until the drafted context
+changes. The estimate runs only when Load or Estimate is clicked, so the normal
+model list stays fast; the estimate requires the host agent because the CLI
+runs on the model host.
+
 The host agent's own `models.load_timeout_ms` (180000 ms by default) bounds its
 background load and unload, and the Models tab shows that effective value. The
 Panel's `agent_model_load_timeout_ms` applies only to direct loads; a direct

@@ -871,6 +871,150 @@ describe('service page sections', () => {
         expect(screen.getByText(/GiB total/)).toBeInTheDocument();
         expect(screen.getByText(/LOW confidence/)).toBeInTheDocument();
         expect(screen.getByText(/fits in 30\.0 GiB usable/)).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
+                contextLength: 32768,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
+        });
+        expect(estimateAdminLmStudioModel).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs an agent load only after its LM Studio estimate fits', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                {
+                    id: 'local-llm',
+                    type: 'llm',
+                    state: 'not-loaded',
+                    quantization: 'Q4',
+                    size_bytes: 33285996544,
+                    max_context_length: 32768,
+                },
+            ],
+            load_timeout_ms: 180000,
+        });
+        vi.mocked(estimateAdminLmStudioModel).mockResolvedValue({
+            estimate: {
+                model: 'local-llm',
+                context_length: 32768,
+                total_memory_bytes: 26843545600,
+                confidence: 'LOW',
+                message: 'This model may be loaded based on your resource guardrails settings.',
+            },
+            message: null,
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        expect(await screen.findByText("Won't fit in 30.0 GiB usable")).toBeInTheDocument();
+        const loadButton = await screen.findByRole('button', { name: 'Load local-llm' });
+        expect(loadButton.textContent).toBe('Load');
+
+        await user.type(screen.getByLabelText('Context length for local-llm'), '32768');
+        await user.click(loadButton);
+
+        await waitFor(() => {
+            expect(estimateAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', 32768);
+        });
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
+                contextLength: 32768,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
+        });
+        expect(screen.queryByText('Memory check')).not.toBeInTheDocument();
+    });
+
+    it('requires an explicit override when the LM Studio estimate exceeds usable memory', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [
+                {
+                    id: 'local-llm',
+                    type: 'llm',
+                    state: 'not-loaded',
+                    quantization: 'Q4',
+                    size_bytes: null,
+                    max_context_length: 32768,
+                },
+            ],
+            load_timeout_ms: 180000,
+        });
+        vi.mocked(estimateAdminLmStudioModel).mockResolvedValue({
+            estimate: {
+                model: 'local-llm',
+                context_length: 32768,
+                total_memory_bytes: 35433480192,
+                confidence: 'LOW',
+                message: 'This model may be loaded based on your resource guardrails settings.',
+            },
+            message: null,
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.type(await screen.findByLabelText('Context length for local-llm'), '32768');
+        await user.click(screen.getByRole('button', { name: 'Load local-llm' }));
+
+        expect(await screen.findByText('Memory check')).toBeInTheDocument();
+        expect(screen.getByText(/LM Studio estimates 33\.0 GiB at 32,768 context, but only 30\.0 GiB is usable after the 2\.00 GiB memory reserve\./)).toBeInTheDocument();
+        expect(loadAdminLmStudioModel).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: 'Load anyway' }));
+
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', true, {
+                contextLength: 32768,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
+        });
+    });
+
+    it('loads when the LM Studio estimate is unavailable', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getAdminLmStudioModels).mockResolvedValue({
+            message: null,
+            models: [{ id: 'local-llm', type: 'llm', state: 'not-loaded', quantization: 'Q4', size_bytes: null }],
+            load_timeout_ms: 180000,
+        });
+        vi.mocked(estimateAdminLmStudioModel).mockResolvedValue({
+            estimate: null,
+            message: 'The LM Studio CLI is unavailable, so no memory estimate can be made.',
+        });
+
+        renderSection(<LmStudioModelsSection serviceId={2} />);
+
+        await user.click(await screen.findByRole('button', { name: 'Load local-llm' }));
+
+        await waitFor(() => {
+            expect(estimateAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', null);
+        });
+        await waitFor(() => {
+            expect(loadAdminLmStudioModel).toHaveBeenCalledWith(2, 'local-llm', false, {
+                contextLength: null,
+                flashAttention: false,
+                evalBatchSize: null,
+                numExperts: null,
+                offloadKvCacheToGpu: null,
+            });
+        });
+        expect(await screen.findByText(/LM Studio CLI is unavailable/)).toBeInTheDocument();
     });
 
     it('shows the host agent effective load timeout from the inventory', async () => {

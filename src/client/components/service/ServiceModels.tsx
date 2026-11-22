@@ -72,6 +72,7 @@ export function LmStudioModelsSection({
     const [loadDrafts, setLoadDrafts] = useState<Record<string, LoadDraft>>({});
     const [estimates, setEstimates] = useState<Record<string, LmStudioEstimate>>({});
     const [estimateErrors, setEstimateErrors] = useState<Record<string, string>>({});
+    const [checkingLoad, setCheckingLoad] = useState<string | null>(null);
     const inventoryQuery = useQuery({
         queryKey: ['nulaunchpad', 'lmstudio-models', serviceId],
         queryFn: () => getAdminLmStudioModels(serviceId),
@@ -102,6 +103,7 @@ export function LmStudioModelsSection({
             ...current,
             [model.id]: { ...(current[model.id] ?? EMPTY_DRAFT), ...patch },
         }));
+        setFitConflict(null);
         if (patch.contextLength !== undefined) {
             setEstimates((current) => withoutKey(current, model.id));
             setEstimateErrors((current) => withoutKey(current, model.id));
@@ -190,6 +192,10 @@ export function LmStudioModelsSection({
     const estimateMemory = useMutation({
         mutationFn: ({ model, contextLength }: { model: string; contextLength: number | null }) =>
             estimateAdminLmStudioModel(serviceId, model, contextLength),
+        onMutate: (request) => {
+            setFitConflict(null);
+            setEstimateErrors((current) => withoutKey(current, request.model));
+        },
         onSuccess: (response, request) => {
             const estimate = response.estimate;
             setEstimateErrors((current) => withoutKey(current, request.model));
@@ -205,6 +211,7 @@ export function LmStudioModelsSection({
             }
         },
         onError: (error, request) => {
+            setEstimates((current) => withoutKey(current, request.model));
             setEstimateErrors((current) => ({
                 ...current,
                 [request.model]: apiErrorMessage(error, httpErrorToHuman(error)),
@@ -270,14 +277,20 @@ export function LmStudioModelsSection({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [polling.isError, polling.error]);
 
-    const busy = load.isPending || unload.isPending || tracked !== null;
-    const pendingMessage = load.isPending && load.variables
-        ? `Loading ${load.variables.model}…`
-        : unload.isPending && unload.variables
-            ? `Unloading ${unload.variables}…`
-            : tracked
-                ? `${tracked.action === 'load' ? 'Loading' : 'Unloading'} ${tracked.model}…`
-                : null;
+    const busy = checkingLoad !== null
+        || load.isPending
+        || unload.isPending
+        || estimateMemory.isPending
+        || tracked !== null;
+    const pendingMessage = checkingLoad
+        ? `Checking ${checkingLoad} against usable memory…`
+        : load.isPending && load.variables
+            ? `Loading ${load.variables.model}…`
+            : unload.isPending && unload.variables
+                ? `Unloading ${unload.variables}…`
+                : tracked
+                    ? `${tracked.action === 'load' ? 'Loading' : 'Unloading'} ${tracked.model}…`
+                    : null;
     const inventoryModels = inventoryQuery.data?.models ?? [];
     const agentLoadTimeoutMs = inventoryQuery.data?.load_timeout_ms ?? null;
     const modelMapEntries = modelMapQuery.data?.models ?? [];
@@ -303,6 +316,49 @@ export function LmStudioModelsSection({
             ? 'The LiteLLM alias-to-upstream map could not be read, so routing coverage is unavailable.'
             : modelMapQuery.data.message;
     const hasRoutingData = inventoryModels.length > 0 || modelMapEntries.length > 0;
+    const startLoad = async (model: LmStudioModel, fileSizeOverride: boolean) => {
+        const request = loadPayload(model, fileSizeOverride);
+        if (agentLoadTimeoutMs === null) {
+            load.mutate(request);
+            return;
+        }
+
+        setFitConflict(null);
+        setConflict(null);
+
+        let estimate: LmStudioEstimate | null = estimates[model.id] ?? null;
+        if (!estimate) {
+            setCheckingLoad(model.id);
+            try {
+                const response = await estimateMemory.mutateAsync({
+                    model: model.id,
+                    contextLength: request.options.contextLength ?? null,
+                });
+                estimate = response.estimate;
+            } catch {
+                // A missing CLI or estimate endpoint must not block a load;
+                // the file-size check and LM Studio still guard the request.
+                estimate = null;
+            } finally {
+                setCheckingLoad(null);
+            }
+        }
+
+        if (estimate && usableBytes !== null && estimate.total_memory_bytes > usableBytes) {
+            setFitConflict({
+                request,
+                message: estimateConflictMessage(estimate, usableBytes, reserveBytes),
+            });
+            return;
+        }
+
+        const estimateFits = estimate !== null
+            && usableBytes !== null
+            && estimate.total_memory_bytes <= usableBytes;
+        // The LM Studio estimate supersedes the older file-size check. Passing
+        // the override keeps that heuristic from rejecting a load it approved.
+        load.mutate({ ...request, override: estimateFits });
+    };
 
     return (
         <>
@@ -343,8 +399,9 @@ export function LmStudioModelsSection({
                     )}
                 </div>
                 <p className="nlp:mt-2 nlp:text-xs nlp:text-muted-foreground">
-                    The fit estimate compares the model file size with usable memory and ignores the KV
-                    cache, which grows with the context length you choose.
+                    The badge compares the model file size with usable memory and ignores the KV cache.
+                    With the host agent, clicking Load runs LM Studio&apos;s own estimate for the drafted
+                    context; an estimate above usable memory asks for Load anyway.
                 </p>
                 {fitConflict ? (
                     <div
@@ -434,6 +491,8 @@ export function LmStudioModelsSection({
                                         ? null
                                         : sizeBytes <= usableBytes;
                                     const overrideFit = fits === false;
+                                    const directOverride = agentLoadTimeoutMs === null && overrideFit;
+                                    const isRowChecking = checkingLoad === model.id;
 
                                     return (
                                         <tr key={model.id}>
@@ -540,6 +599,7 @@ export function LmStudioModelsSection({
                                                                     : 'Context'}
                                                                 aria-label={`Context length for ${model.id}`}
                                                                 className="nlp:w-28"
+                                                                disabled={isRowChecking}
                                                                 onChange={(event) => updateDraft(model, { contextLength: event.target.value })}
                                                             />
                                                             <Input
@@ -591,7 +651,7 @@ export function LmStudioModelsSection({
                                                                     type="button"
                                                                     aria-label={`Estimate memory for ${model.id}`}
                                                                     aria-busy={isRowEstimating || undefined}
-                                                                    disabled={busy || estimateMemory.isPending}
+                                                                    disabled={busy}
                                                                     onClick={() => estimateMemory.mutate({
                                                                         model: model.id,
                                                                         contextLength: optionalInt(draft.contextLength),
@@ -603,13 +663,19 @@ export function LmStudioModelsSection({
                                                             <Button
                                                                 size="xsmall"
                                                                 type="button"
-                                                                isSecondary={overrideFit}
-                                                                aria-label={overrideFit ? `Load ${model.id} anyway` : `Load ${model.id}`}
-                                                                aria-busy={isRowLoading || undefined}
+                                                                isSecondary={directOverride}
+                                                                aria-label={directOverride ? `Load ${model.id} anyway` : `Load ${model.id}`}
+                                                                aria-busy={isRowLoading || isRowChecking || undefined}
                                                                 disabled={busy}
-                                                                onClick={() => load.mutate(loadPayload(model, overrideFit))}
+                                                                onClick={() => { void startLoad(model, directOverride); }}
                                                             >
-                                                                {isRowLoading ? 'Loading…' : overrideFit ? 'Load anyway' : 'Load'}
+                                                                {isRowChecking
+                                                                    ? 'Checking…'
+                                                                    : isRowLoading
+                                                                        ? 'Loading…'
+                                                                        : directOverride
+                                                                            ? 'Load anyway'
+                                                                            : 'Load'}
                                                             </Button>
                                                         </div>
                                                     </div>
@@ -645,6 +711,21 @@ function errorCode(error: unknown): string | null {
     const code = candidate.response?.data?.error?.code;
 
     return typeof code === 'string' ? code : null;
+}
+
+function estimateConflictMessage(
+    estimate: LmStudioEstimate,
+    usableBytes: number,
+    reserveBytes: number
+): string {
+    const context = estimate.context_length
+        ? ` at ${formatTokens(estimate.context_length)} context`
+        : '';
+    const reserve = reserveBytes > 0
+        ? ` after the ${formatBytes(reserveBytes)} memory reserve`
+        : '';
+
+    return `LM Studio estimates ${formatBytes(estimate.total_memory_bytes)}${context}, but only ${formatBytes(usableBytes)} is usable${reserve}. Load it anyway to override the fit check, or unload a model or free memory.`;
 }
 
 function estimateFitLabel(estimate: LmStudioEstimate, usableBytes: number | null): string {

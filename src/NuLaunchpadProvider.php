@@ -256,7 +256,7 @@ class NuLaunchpadProvider extends ExtensionProvider
                 ['required', 'integer', 'min:0', 'max:1048576']
             )
                 ->label('Model memory reserve (MiB)')
-                ->help('Memory kept free for macOS and other applications when estimating whether an LM Studio model fits. Model loads compare the file size with available memory minus this reserve. The Models tab shows the estimate and offers an explicit Load anyway override. Set 0 to check against all available memory.')
+                ->help('Memory kept free for macOS and other applications when estimating whether an LM Studio model fits. The Models tab uses this reserve for the file-size badge and the LM Studio estimate load gate. An estimate above usable memory requires an explicit Load anyway override. Set 0 to check against all available memory.')
                 ->field('number'),
         ]));
     }

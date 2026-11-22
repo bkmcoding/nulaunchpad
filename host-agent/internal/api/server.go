@@ -350,12 +350,14 @@ func (s *Server) modelEstimate(w http.ResponseWriter, r *http.Request, verified 
 	}
 
 	estimate, message := s.Inventory.Estimate(r.Context(), identifier, payload.ContextLength)
-	var estimateValue *inventory.Estimate
-	var messageValue *string
+	response := struct {
+		Estimate *inventory.Estimate `json:"estimate"`
+		Message  *string             `json:"message"`
+	}{}
 	if message == "" {
-		estimateValue = &estimate
+		response.Estimate = &estimate
 	} else {
-		messageValue = &message
+		response.Message = &message
 	}
 
 	s.Audit.Write("models.estimate", map[string]any{
@@ -364,13 +366,10 @@ func (s *Server) modelEstimate(w http.ResponseWriter, r *http.Request, verified 
 		"service_id":     service.ID,
 		"model":          identifier,
 		"context_length": payload.ContextLength,
-		"available":      estimateValue != nil,
+		"available":      response.Estimate != nil,
 	})
 
-	s.writeJSON(w, verified.RequestID, http.StatusOK, map[string]any{
-		"estimate": estimateValue,
-		"message":  messageValue,
-	})
+	s.writeJSON(w, verified.RequestID, http.StatusOK, response)
 }
 
 // modelControl loads or unloads one LM Studio model through the configured

@@ -200,7 +200,7 @@ export function LmStudioModelsSection({
                 setEstimates((current) => withoutKey(current, request.model));
                 setEstimateErrors((current) => ({
                     ...current,
-                    [request.model]: response.message ?? 'LM Studio did not return a memory estimate.',
+                    [request.model]: response.message,
                 }));
             }
         },
@@ -488,7 +488,7 @@ export function LmStudioModelsSection({
                                                             {estimateFitLabel(estimateData, usableBytes)}
                                                             {estimateData.confidence
                                                                 ? ` · ${estimateData.confidence} confidence`
-                                                                : ' · confidence unavailable'}
+                                                                : null}
                                                         </div>
                                                         {estimateData.context_length ? (
                                                             <div className="nlp:mt-1 nlp:text-xs">

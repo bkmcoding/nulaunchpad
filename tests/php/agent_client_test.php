@@ -369,6 +369,24 @@ $assert(! isset($estimateRequest['headers']['Idempotency-Key']), 'read-only mode
 $assert($estimate['estimate']['confidence'] === 'LOW', 'model estimate lost its confidence');
 $assert($estimate['estimate']['total_memory_bytes'] === 2147483648, 'model estimate lost its total memory');
 
+$invalidEstimateTransport = new class implements AgentTransport {
+    public function send(string $method, string $url, array $headers, string $body, int $timeoutMs, int $maxBytes): AgentResponse
+    {
+        return new AgentResponse(200, [
+            'content-type' => ['application/json'],
+            'x-nlp-request-id' => [$headers['X-NLP-Request-Id']],
+        ], json_encode(['estimate' => 'invalid', 'message' => null], JSON_THROW_ON_ERROR));
+    }
+};
+
+try {
+    (new HostAgentClient($config, $invalidEstimateTransport))->estimateModel('lmstudio', 'local-llm', 32768);
+    $failures[] = 'invalid estimate payload was accepted';
+} catch (AgentException $exception) {
+    $assert($exception->errorCode === 'invalid_response', 'invalid estimate payload was not typed');
+    $assert($exception->httpStatus === 502, 'invalid estimate payload did not map to 502');
+}
+
 try {
     $controlClient->startModelControl('lmstudio', 'load', "bad\nmodel");
     $failures[] = 'a model identifier with a control character was accepted';

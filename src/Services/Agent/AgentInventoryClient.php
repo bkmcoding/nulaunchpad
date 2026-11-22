@@ -29,7 +29,7 @@ interface AgentInventoryClient
     ): AgentOperation;
 
     /**
-     * @return array<string, mixed>
+     * @return array{estimate: array<string, mixed>, message: null}|array{estimate: null, message: string}
      */
     public function estimateModel(string $serviceId, string $model, ?int $contextLength): array;
 

@@ -61,11 +61,11 @@ func (s Source) Estimate(ctx context.Context, model string, contextLength *int64
 		return Estimate{}, "LM Studio could not produce a memory estimate for that model."
 	}
 
-	return parseEstimate(model, output, contextLength)
+	return parseEstimate(model, output)
 }
 
-func parseEstimate(model string, output []byte, requested *int64) (Estimate, string) {
-	estimate := Estimate{Model: model, ContextLength: requested}
+func parseEstimate(model string, output []byte) (Estimate, string) {
+	estimate := Estimate{Model: model}
 	var totalBytes int64
 
 	for _, line := range strings.Split(string(output), "\n") {

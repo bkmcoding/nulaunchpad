@@ -274,10 +274,9 @@ export interface LmStudioEstimate {
     message?: string | null;
 }
 
-export interface LmStudioEstimateResponse {
-    estimate: LmStudioEstimate | null;
-    message: string | null;
-}
+export type LmStudioEstimateResponse =
+    | { estimate: LmStudioEstimate; message: null }
+    | { estimate: null; message: string };
 
 export interface HostMetrics {
     cpu: {

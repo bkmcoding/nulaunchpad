@@ -126,7 +126,7 @@ describe('estimateAdminLmStudioModel', () => {
     });
 
     it('omits the context when none is drafted', async () => {
-        post.mockResolvedValueOnce({ data: { estimate: null, message: null } });
+        post.mockResolvedValueOnce({ data: { estimate: null, message: 'No estimate.' } });
 
         await estimateAdminLmStudioModel(7, 'local-llm');
 

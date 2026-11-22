@@ -62,6 +62,21 @@ func TestEstimateOmitsTheContextFlagWhenUnset(t *testing.T) {
 	}
 }
 
+func TestEstimateOnlyReportsTheCLIContext(t *testing.T) {
+	runner := &fakeCommandRunner{output: "Estimated Total Memory: 1.00 GiB\n"}
+	source := Source{Commands: runner, LMSPath: sizesFixture(t)}
+	contextLength := int64(32768)
+
+	estimate, message := source.Estimate(context.Background(), "local-llm", &contextLength)
+
+	if message != "" {
+		t.Fatalf("unexpected message: %s", message)
+	}
+	if estimate.ContextLength != nil {
+		t.Fatalf("context length = %v, want nil when the CLI omits it", *estimate.ContextLength)
+	}
+}
+
 func TestEstimateExplainsAMissingResult(t *testing.T) {
 	runner := &fakeCommandRunner{output: "Model: local-llm\nConfidence: LOW\n"}
 	source := Source{Commands: runner, LMSPath: sizesFixture(t)}

@@ -94,7 +94,7 @@ final class LmStudioModelService
      * and context. The CLI runs only for this request; the inventory read
      * never invokes it.
      *
-     * @return array{estimate: array<string, mixed>|null, message: string|null}
+     * @return array{estimate: array<string, mixed>, message: null}|array{estimate: null, message: string}
      */
     public function estimate(ExtensionSettingsRegistry $settings, string $model, ?int $contextLength = null): array
     {
@@ -118,24 +118,9 @@ final class LmStudioModelService
             new LmStudioLoadOptions(contextLength: $contextLength),
         )->contextLength;
 
-        try {
-            $client = $this->agentClient($settings);
-            $response = $client->estimateModel($agentServiceId, $model, $contextLength);
-        } catch (AgentException $exception) {
-            if ($exception->httpStatus === 404) {
-                return [
-                    'estimate' => null,
-                    'message' => 'The host agent does not support memory estimates yet. Update the agent, then retry.',
-                ];
-            }
+        $client = $this->agentClient($settings);
 
-            throw $exception;
-        }
-
-        return [
-            'estimate' => is_array($response['estimate'] ?? null) ? $response['estimate'] : null,
-            'message' => is_string($response['message'] ?? null) ? $response['message'] : null,
-        ];
+        return $client->estimateModel($agentServiceId, $model, $contextLength);
     }
 
     /**

@@ -42,7 +42,8 @@ allowlist.
 
 | File | Purpose |
 | --- | --- |
-| `caddy/Caddyfile` | Production gateway routes, per-client Basic keys, per-IP/per-client rate limits, route body caps, active health checks, and loopback-only listener |
+| `caddy/Caddyfile` | Production gateway routes: caller-key pass-through for chat, embeddings and models, Basic keys for audio, LM Studio's inventory, per-IP rate limits, route body caps, active health checks, and loopback-only listener |
+| `openai-edge/` | Cloudflare Worker edge: publishes LiteLLM chat, embeddings and model routes plus LM Studio's model inventory on an Access-free hostname, checking the caller's key with LiteLLM first and rate limiting per key; Python tests run against a local mock origin |
 | `caddy/build.sh` | Builds a pinned custom Caddy binary containing the `rate_limit` plugin |
 | `caddy/README.md` | Custom build, rate limits, key generation/rotation, TLS assumptions, health checks, and validation |
 | `caddy/client-key.sh` | Generates or rotates a gateway client key and its bcrypt hash |

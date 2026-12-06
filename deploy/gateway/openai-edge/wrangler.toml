@@ -1,0 +1,36 @@
+# Public edge for plain OpenAI clients: injects the Cloudflare Access service
+# token so a stock OpenAI client only needs base_url + a LiteLLM key. See
+# README.md for provisioning and rollback.
+name = "nulaunchpad-openai-edge"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+
+# A dedicated, Access-free hostname. Do not reuse llm.bkmcoding.com: that
+# hostname is the Access-protected origin this Worker calls, and a route on the
+# same hostname would loop.
+# No workers.dev entrypoint: the routed hostname below is the only way in.
+workers_dev = false
+
+[[routes]]
+pattern = "llm-api.bkmcoding.com/*"
+zone_name = "bkmcoding.com"
+
+[vars]
+# Non-streaming completions answer only after the whole generation, so this has
+# to clear a heavy model's total time, not just its connect.
+ORIGIN_TIMEOUT_MS = "90000"
+ORIGIN = "https://llm.bkmcoding.com"
+
+# Secrets, set once per environment. Never put them in this file:
+#   npx wrangler secret put CF_ACCESS_CLIENT_ID
+#   npx wrangler secret put CF_ACCESS_CLIENT_SECRET
+
+# Rate limiting binding backing the edge's per-key ceiling. Counts are kept by
+# Cloudflare and enforced per location (approximate); the Worker falls back to a
+# per-isolate window when this binding is missing. namespace_id is an integer
+# string unique within the account — reusing it shares counters with another
+# Worker. Only a 10 or 60 second period is supported.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "2718"
+simple = { limit = 60, period = 60 }

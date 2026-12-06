@@ -11,3 +11,4 @@ deploy/gateway/gateway.env
 deploy/gateway/cloudflare/cloudflare.env
 deploy/gateway/cloudflared/*.json
 deploy/gateway/caddy/caddy
+.wrangler/

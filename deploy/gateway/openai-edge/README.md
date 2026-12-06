@@ -162,6 +162,12 @@ record, the service token and the Service Auth policy yourself, then export
 
 `node provision.mjs --check` reports those five steps without changing anything.
 
+Before anything is uploaded, `deploy.sh` checks that the credential in play
+reaches the account that owns the zone (see "Which account owns the route"), and
+exports `CLOUDFLARE_ACCOUNT_ID` so wrangler cannot resolve a different one — a
+wrong-account run fails at preflight instead of publishing a Worker with no
+route. `--check` runs that check too and stops before any change.
+
 `deploy.sh` then runs `wrangler deploy`, uploads both secrets, and — when
 `LITELLM_KEY` is set — probes `/v1/models` and names the layer that answered. A
 new Access service token takes a few seconds to reach the edge, so a `403` is

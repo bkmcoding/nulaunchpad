@@ -3,7 +3,7 @@
 # deploy.sh — publish the OpenAI edge for the LiteLLM gateway.
 #
 #   ./deploy.sh            provision, deploy, upload secrets, smoke test
-#   ./deploy.sh --check    preflight only: no network calls, no changes
+#   ./deploy.sh --check    preflight and account check, no changes
 #
 # Environment:
 #   CF_API_TOKEN      Cloudflare token for the account that owns the zone:
@@ -19,6 +19,9 @@
 #   LITELLM_KEY       optional sk-... key used for the smoke test
 #   WRANGLER          default "npx --yes wrangler@4.171.0" (pinned: this runs
 #                     with CLOUDFLARE_API_TOKEN in the environment)
+#   EDGE_ACCOUNT_ID   the account that owns the zone and this Worker, default
+#                     ae27c0d0074ef5a23af68a7a48f999e0; override only when the
+#                     zone moves to another account with it
 #   GATEWAY_SKIP_PROVISION=1   deploy only, even with CF_API_TOKEN set
 
 set -euo pipefail
@@ -38,10 +41,49 @@ ENV_FILE=${EDGE_ENV_FILE:-$ROOT/.local/openai-edge.env}
 # Pinned, not @4: a floating major resolves at deploy time and would execute an
 # unreviewed release with the account token from CF_API_TOKEN.
 WRANGLER=${WRANGLER:-npx --yes wrangler@4.171.0}
+# The zone, this Worker and its route live in one account. Any other account has
+# no zone to route the hostname, so a deploy there publishes a second Worker that
+# never sees traffic and still reports success - see README.md, "Which account
+# owns the route".
+ACCOUNT=${EDGE_ACCOUNT_ID:-ae27c0d0074ef5a23af68a7a48f999e0}
 MODE=${1:-deploy}
 
 fail() { printf 'deploy: %s\n' "$1" >&2; exit 1; }
 step() { printf '\n== %s\n' "$1"; }
+
+# Wrangler deploys into whatever account the credential defaults to. Pin the one
+# that owns the zone, and stop rather than publish a Worker with no route to
+# serve it.
+require_account() {
+    if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$ACCOUNT" ]; then
+        fail "CLOUDFLARE_ACCOUNT_ID ends ${CLOUDFLARE_ACCOUNT_ID: -8}; the zone and this Worker live in account $ACCOUNT"
+    fi
+    pinned=$(sed -n 's/^[[:space:]]*account_id[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' wrangler.toml | head -1)
+    if [ -n "$pinned" ] && [ "$pinned" != "$ACCOUNT" ]; then
+        fail "wrangler.toml pins account_id ${pinned:0:8}...; the zone and this Worker live in $ACCOUNT"
+    fi
+
+    # The accounts the credential in play can reach: the API token's own list,
+    # or the accounts an OAuth login belongs to, as wrangler reports them.
+    if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+        body=$(curl -sS --max-time 20 'https://api.cloudflare.com/client/v4/accounts?per_page=50' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" 2>/dev/null || true)
+        case "$body" in
+            '' | *'"success":false'*)
+                fail 'Cloudflare rejected CLOUDFLARE_API_TOKEN; check the token before deploying'
+                ;;
+        esac
+        reachable=$(printf '%s\n' "$body" | grep -oE '[0-9a-f]{32}' | sort -u)
+    else
+        reachable=$($WRANGLER whoami 2>/dev/null | grep -oE '[0-9a-f]{32}' | sort -u || true)
+    fi
+
+    if ! printf '%s\n' "$reachable" | grep -qx "$ACCOUNT"; then
+        fail "this credential cannot reach account $ACCOUNT, so wrangler would deploy into another one with no zone to route $HOST (see 'Which account owns the route' in README.md)"
+    fi
+    export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT
+    printf 'account : %s\n' "$ACCOUNT"
+}
 
 # Reuse the service token from an earlier run, if this checkout has it.
 if [ -f "$ENV_FILE" ]; then
@@ -55,6 +97,7 @@ fi
 [ -f provision.mjs ] || fail 'provision.mjs is missing'
 command -v node >/dev/null 2>&1 || fail 'node is required'
 command -v npx >/dev/null 2>&1 || fail 'npx is required'
+command -v curl >/dev/null 2>&1 || fail 'curl is required'
 
 ROUTE=$(sed -n 's/^pattern = "\(.*\)"/\1/p' wrangler.toml | head -1)
 [ -n "$ROUTE" ] || fail 'wrangler.toml has no [[routes]] pattern'
@@ -72,6 +115,12 @@ case "$HOST" in
     *) fail "GATEWAY_HOST $HOST is not inside GATEWAY_ZONE $ZONE" ;;
 esac
 
+# Wrangler reads CLOUDFLARE_API_TOKEN; keep CF_API_TOKEN as the single input,
+# and settle it before the account check reads it.
+if [ -n "${CF_API_TOKEN:-}" ] && [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+    export CLOUDFLARE_API_TOKEN=$CF_API_TOKEN
+fi
+
 step preflight
 printf 'route   : %s\n' "$ROUTE"
 printf 'origin  : %s\n' "$ORIGIN"
@@ -79,6 +128,7 @@ printf 'token   : %s\n' "$([ -n "${CF_API_TOKEN:-}" ] && echo 'CF_API_TOKEN (pro
 printf 'secrets : CF_ACCESS_CLIENT_ID=%s CF_ACCESS_CLIENT_SECRET=%s\n' \
     "$([ -n "${CF_ACCESS_CLIENT_ID:-}" ] && echo present || echo missing)" \
     "$([ -n "${CF_ACCESS_CLIENT_SECRET:-}" ] && echo present || echo missing)"
+require_account
 
 if [ "$MODE" = "--check" ]; then
     printf '\npreflight ok; nothing was changed\n'
@@ -103,10 +153,6 @@ fi
 [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ] \
     || fail 'set CF_API_TOKEN, or export CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET'
 
-# Wrangler reads CLOUDFLARE_API_TOKEN; keep CF_API_TOKEN as the single input.
-if [ -n "${CF_API_TOKEN:-}" ] && [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
-    export CLOUDFLARE_API_TOKEN=$CF_API_TOKEN
-fi
 export CI=1
 
 step deploy

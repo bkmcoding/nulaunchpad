@@ -115,21 +115,32 @@ with the credential headers stripped and no Basic auth: LM Studio takes no key,
 and the Cloudflare edge checks the caller's key against LiteLLM before it calls
 this path. It relies on the pre-auth IP guard instead of its own quota.
 
-LiteLLM's own UI and management API are proxied unchanged for browsers and
-scrapers, on the same Access-protected hostname: `/ui` and its
-`/litellm-asset-prefix/*` assets, `/openapi.json`, `/sso/*`, `/key/*`,
-`/model/*`, `/user/*`, `/team/*`, `/organization/*`, `/customer/*`,
-`/budget/*`, `/audit/*`, `/cache/*`, `/config/*`, `/spend/*` and
-`/health/readiness`. They are not rate-limited as model calls, and the
-caller's credentials pass through untouched — the Admin UI sends the master
+Anything the client routes above do not claim is forwarded to LiteLLM
+unchanged: its Admin UI (`/ui` and the `/litellm-asset-prefix/*` bundle),
+`/metrics`, `/health/readiness`, and the management API that UI drives from the
+browser (`/key`, `/user`, `/team`, `/organization`, `/budget`, `/tag`,
+`/guardrails`, `/credentials`, `/policies`, `/utils`, `/cache`, `/spend`,
+`/config`, `/sso`, `/openapi.json`).
+
+There is deliberately no path list for this. The UI's surface is wide and moves
+between LiteLLM releases; an enumeration drifts in both directions, hiding
+pages that exist (`/tag`, `/guardrails`, `/credentials`, `/policies` were all
+missing from the first attempt) and retaining prefixes that do not (`/docs`,
+`/vendor`, `/assets`, `/favicon.ico`). LiteLLM decides what exists and
+authorizes the caller itself, so an unknown path reaches its own `404` rather
+than Caddy's.
+
+The caller's credentials pass through untouched — the Admin UI sends the master
 key from the browser, and `/metrics` is scraped with the same key (it answers
-`401` without one).
+`401` without one). Cookies pass through too, since LiteLLM's own session may
+use them; the Cloudflare lookup headers do not. Traffic here is not
+rate-limited as a model call (the pre-auth IP guard still applies) and its body
+cap is 16 MB so the UI's file and config uploads fit.
 
 `/health` is a Caddy liveness response and does not require a gateway key. It is
 still subject to the per-IP guard and has a 1 KB request-body cap. At the public
-edge it is subject to Cloudflare Access, like the rest of the hostname. All
-other paths return `404` from Caddy; a path with no matching route is not
-treated as an authenticated API route.
+edge it is subject to Cloudflare Access, like the rest of the hostname. Every
+other path is LiteLLM's, as described above.
 
 The hashes come from the private `gateway.env`:
 
@@ -178,7 +189,8 @@ stock image.
 | Transcription body | 100 MB | `413` |
 | Speech body | 1 MB | `413` |
 | Chat/model body | 4 MB | `413` |
-| Unknown/health body | 1 MB / 1 KB | `413` |
+| LiteLLM (UI and management) body | 16 MB | `413` |
+| Health body | 1 KB | `413` |
 | Request body read | 10 minutes total, 30-second stall timeout | connection aborted |
 | Request header read | 10 seconds | connection aborted |
 | Response stall | 2 minutes | connection aborted |

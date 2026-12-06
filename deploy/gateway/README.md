@@ -22,7 +22,7 @@ Caddy gateway (127.0.0.1:18080; per-client Basic keys + limits)
   |-- /v1/embeddings           -> LiteLLM 127.0.0.1:4000/v1/embeddings
   |-- /v1/models               -> LiteLLM 127.0.0.1:4000/v1/models
   |-- /api/v0/models           -> LM Studio 127.0.0.1:1234/api/v0/models
-  `-- /ui, /key/*, /metrics    -> LiteLLM's own UI and management API
+  `-- everything else          -> LiteLLM (Admin UI, management API, /metrics)
 
 comfy.example.com -> Caddy ComfyUI listener (127.0.0.1:18081; runs as comfyui)
   |  Basic auth "comfyui"

@@ -253,24 +253,20 @@
 		}
 	}
 
-	# LiteLLM's own UI and management API. They were reachable on this hostname
-	# before the gateway sat in front of it, and Cloudflare Access is what gates
-	# them; the client routes above still own /v1/* and /api/v0/models, so no
-	# management path is rate-limited as a model call and vice versa. Credentials
-	# pass through untouched: the Admin UI sends its own master key from the
-	# browser, and /metrics is scraped with the same key.
-	@admin path /ui /ui/* /litellm-asset-prefix/* /favicon.ico /get_favicon \
- /metrics /openapi.json /docs /redoc /sso/* /login \
- /key/* /model/* /user/* /team/* /organization/* /customer/* \
- /budget/* /audit/* /cache/* /config/* /spend/* /vendor/* /assets/* \
- /health/readiness
-	handle @admin {
+	# Everything the client routes above did not claim belongs to LiteLLM: its
+	# Admin UI, the management API that UI drives from the browser, /metrics, and
+	# health checks. There is no path list on purpose. The UI calls a wide and
+	# version-dependent surface (/key, /user, /team, /organization, /budget, /tag,
+	# /guardrails, /credentials, /policies, /utils, /cache, /spend, /config, /sso,
+	# /ui assets, ...), and an enumeration of it drifts in both directions: it
+	# hides pages that exist and keeps prefixes that do not. LiteLLM decides what
+	# exists and authorizes the caller itself; unknown paths reach its own 404.
+	handle {
 		request_body {
-			max_size 1MB
+			max_size 16MB
 		}
 
 		reverse_proxy 127.0.0.1:4000 {
-			header_up -Cookie
 			header_up -CF-Access-Client-Id
 			header_up -CF-Access-Client-Secret
 			header_up -Cf-Access-Jwt-Assertion
@@ -279,12 +275,5 @@
 				response_header_timeout 120s
 			}
 		}
-	}
-
-	handle {
-		request_body {
-			max_size 1MB
-		}
-		respond "Not Found" 404
 	}
 }

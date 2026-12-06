@@ -110,13 +110,14 @@ install -d -m 700 "$GATEWAY_HOME"
 # Build a pinned Caddy with the rate_limit plugin. The stock Caddy binary will
 # reject the gateway Caddyfile because it has no rate_limit directive.
 deploy/gateway/caddy/build.sh /tmp/caddy-ratelimit
-install -m 0755 /tmp/caddy-ratelimit "$GATEWAY_HOME/caddy"
-"$GATEWAY_HOME/caddy" list-modules | grep '^http.handlers.rate_limit$'
 
-# This Caddyfile is gateway-only; ComfyUI has its own listener and Caddyfile.
-install -m 600 deploy/gateway/caddy/Caddyfile "$GATEWAY_HOME/Caddyfile"
+# Lay out the origin tree, install the binary, seed gateway.env with the
+# template, and render the LaunchAgent. --no-start leaves it unloaded until the
+# placeholders below are replaced. This Caddyfile is gateway-only; ComfyUI has
+# its own listener and Caddyfile.
+deploy/gateway/caddy/install-macos.sh --binary /tmp/caddy-ratelimit --no-start
+
 install -m 644 deploy/gateway/litellm/config.yaml "$GATEWAY_HOME/litellm.yaml"
-install -m 600 deploy/gateway/gateway.env.example "$GATEWAY_HOME/gateway.env"
 ```
 
 Edit `gateway.env` and replace every placeholder. The gateway has two
@@ -158,6 +159,10 @@ see it.
 
 ```bash
 chmod 600 "$GATEWAY_HOME/gateway.env"
+
+# Load the agent now that every placeholder is a real value.
+launchctl bootstrap "gui/$(id -u)" \
+  "$HOME/Library/LaunchAgents/com.nulaunchpad.llm-caddy.plist"
 ```
 
 The `gateway.env` values are sourced by the shell; the single quotes around the
@@ -224,9 +229,13 @@ set -a
 . "$GATEWAY_HOME/gateway.env"
 set +a
 
-"$GATEWAY_HOME/caddy" validate --config "$GATEWAY_HOME/Caddyfile" --adapter caddyfile
+"$GATEWAY_HOME/bin/caddy" validate \
+  --config "$GATEWAY_HOME/Caddyfile" --adapter caddyfile
 
-"$GATEWAY_HOME/caddy" run --config "$GATEWAY_HOME/Caddyfile" --adapter caddyfile
+# Usually started by its LaunchAgent (section 3). For a foreground test, stop
+# the agent first so the two cannot race for the port.
+launchctl bootout "gui/$(id -u)/com.nulaunchpad.llm-caddy" 2>/dev/null || true
+"$GATEWAY_HOME/run-caddy.sh"
 ```
 
 Local checks. Read both plaintext keys from the password manager into this
@@ -544,8 +553,19 @@ Start order:
 5. cloudflared.
 
 Stop in reverse order. Run LiteLLM and Caddy under launchd or systemd with the
-environment file; point Caddy's service at `$GATEWAY_HOME/caddy` so it cannot
-fall back to a stock binary. Do not put secrets in `ProgramArguments`.
+environment file. For Caddy that is the `com.nulaunchpad.llm-caddy` agent
+installed by `deploy/gateway/caddy/install-macos.sh`: it runs
+`$GATEWAY_HOME/run-caddy.sh`, which refuses to start without
+`$GATEWAY_HOME/bin/caddy` and the `rate_limit` module, so it cannot fall back to
+a stock binary. Do not put secrets in `ProgramArguments`; the agent reads
+`gateway.env` itself.
+
+```bash
+AGENT="gui/$(id -u)/com.nulaunchpad.llm-caddy"
+launchctl print "$AGENT" | head -20   # state, pid, last exit status
+launchctl kickstart -k "$AGENT"       # start or restart
+launchctl bootout "$AGENT"            # stop
+```
 
 Readiness checks:
 
@@ -668,7 +688,8 @@ clients cannot refresh immediately.
 ## 12. Rollback
 
 1. Stop cloudflared, or delete the DNS routes for both hostnames.
-2. Stop Caddy.
+2. Stop Caddy: `launchctl bootout "gui/$(id -u)/com.nulaunchpad.llm-caddy"`, or
+   `deploy/gateway/caddy/install-macos.sh --uninstall` to remove the agent too.
 3. Remove or disable the gateway and ComfyUI Access applications.
 4. Stop the ComfyUI launchd jobs separately if the isolation host is being
    retired; see [`docs/comfyui-isolation.md`](comfyui-isolation.md).

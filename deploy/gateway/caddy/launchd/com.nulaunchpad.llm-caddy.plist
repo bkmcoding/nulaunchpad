@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.nulaunchpad.llm-caddy</string>
+
+	<!-- A per-user agent: Caddy serves loopback only and reads gateway.env,
+	     which is owned by the logged-in user. install-macos.sh replaces
+	     __GATEWAY_HOME__ and __HOME__ before this file is loaded. -->
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>__GATEWAY_HOME__/run-caddy.sh</string>
+	</array>
+
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>GATEWAY_HOME</key>
+		<string>__GATEWAY_HOME__</string>
+	</dict>
+
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+
+	<key>StandardOutPath</key>
+	<string>__GATEWAY_HOME__/caddy.log</string>
+	<key>StandardErrorPath</key>
+	<string>__GATEWAY_HOME__/caddy.log</string>
+</dict>
+</plist>

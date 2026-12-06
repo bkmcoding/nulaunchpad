@@ -253,6 +253,34 @@
 		}
 	}
 
+	# LiteLLM's own UI and management API. They were reachable on this hostname
+	# before the gateway sat in front of it, and Cloudflare Access is what gates
+	# them; the client routes above still own /v1/* and /api/v0/models, so no
+	# management path is rate-limited as a model call and vice versa. Credentials
+	# pass through untouched: the Admin UI sends its own master key from the
+	# browser, and /metrics is scraped with the same key.
+	@admin path /ui /ui/* /litellm-asset-prefix/* /favicon.ico /get_favicon \
+ /metrics /openapi.json /docs /redoc /sso/* /login \
+ /key/* /model/* /user/* /team/* /organization/* /customer/* \
+ /budget/* /audit/* /cache/* /config/* /spend/* /vendor/* /assets/* \
+ /health/readiness
+	handle @admin {
+		request_body {
+			max_size 1MB
+		}
+
+		reverse_proxy 127.0.0.1:4000 {
+			header_up -Cookie
+			header_up -CF-Access-Client-Id
+			header_up -CF-Access-Client-Secret
+			header_up -Cf-Access-Jwt-Assertion
+			header_up -CF-Connecting-IP
+			transport http {
+				response_header_timeout 120s
+			}
+		}
+	}
+
 	handle {
 		request_body {
 			max_size 1MB

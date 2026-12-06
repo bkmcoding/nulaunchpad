@@ -7,6 +7,71 @@ applies per-IP and per-client rate/quota limits, and forwards to the local
 LiteLLM, LM Studio and whisper.cpp services. It is a template for installation
 outside the repository; do not put real hashes or keys in it.
 
+## Install as a per-user LaunchAgent (macOS)
+
+`install-macos.sh` lays out the origin tree, renders the LaunchAgent, and starts
+it. The listener is loopback-only and `gateway.env` belongs to the logged-in
+user, so this is a per-user agent in `gui/<uid>`: no elevation, and no system
+daemon.
+
+| File | Purpose |
+| --- | --- |
+| `install-macos.sh` | Idempotent installer: copies this directory's Caddyfile and `run-caddy.sh`, installs the built binary, seeds `gateway.env`, validates, renders and loads the LaunchAgent. `--uninstall` removes only the agent |
+| `run-caddy.sh` | launchd entry point: sources `gateway.env`, proves the binary has `rate_limit`, then `exec`s `bin/caddy run`. There is no silent fallback to a stock binary |
+| `launchd/com.nulaunchpad.llm-caddy.plist` | LaunchAgent template; `install-macos.sh` replaces `__GATEWAY_HOME__` and `__HOME__` before loading it |
+
+The installed tree, all under `GATEWAY_HOME` (default
+`~/Library/Application Support/NuLaunchpad/gateway`):
+
+```text
+Caddyfile            0644
+gateway.env          0600  private hashes and keys; never in Git
+run-caddy.sh         0755
+bin/caddy            0755  custom build with http.handlers.rate_limit
+caddy.log                  agent stdout and stderr
+```
+
+```bash
+deploy/gateway/caddy/build.sh /tmp/caddy-ratelimit
+deploy/gateway/caddy/install-macos.sh --binary /tmp/caddy-ratelimit
+```
+
+`--no-start` writes the files and the plist without loading the agent, which is
+what the deployment runbook does before the private values are in place. The
+installer never overwrites an existing `gateway.env`: on a fresh install it
+copies `../gateway.env.example`, says the placeholders must be replaced, and
+skips config validation until they are. It does not touch LiteLLM, cloudflared,
+or the Access application.
+
+The tunnel ingress is a separate artifact: install
+`../cloudflared/config.yml` as `~/.cloudflared/config.yml` (or
+`/etc/cloudflared/config.yml` for a system service) and keep its
+`http://127.0.0.1:18080` service pointing at this listener.
+
+## Reload, restart, uninstall
+
+```bash
+GATEWAY_HOME="$HOME/Library/Application Support/NuLaunchpad/gateway"
+AGENT="gui/$(id -u)/com.nulaunchpad.llm-caddy"
+
+# Caddyfile change: reload keeps the process, its environment and its limits.
+"$GATEWAY_HOME/bin/caddy" reload \
+  --config "$GATEWAY_HOME/Caddyfile" --adapter caddyfile
+
+# gateway.env change: the environment is read at start, so restart.
+launchctl kickstart -k "$AGENT"
+
+launchctl print "$AGENT" | head -20
+tail -f "$GATEWAY_HOME/caddy.log"
+
+# Unload and remove the agent; the install directory stays.
+deploy/gateway/caddy/install-macos.sh --uninstall
+```
+
+A reload replaces the route graph but keeps the environment loaded at start,
+which is why key rotation needs the restart. Rate-limit state survives a reload
+and is lost on a restart.
+
 ## Per-client access and limits
 
 | Basic user | Allowed gateway paths | Per-minute limit | Rolling 24-hour quota |
@@ -49,6 +114,16 @@ durable spend/quota accounting.
 with the credential headers stripped and no Basic auth: LM Studio takes no key,
 and the Cloudflare edge checks the caller's key against LiteLLM before it calls
 this path. It relies on the pre-auth IP guard instead of its own quota.
+
+LiteLLM's own UI and management API are proxied unchanged for browsers and
+scrapers, on the same Access-protected hostname: `/ui` and its
+`/litellm-asset-prefix/*` assets, `/openapi.json`, `/sso/*`, `/key/*`,
+`/model/*`, `/user/*`, `/team/*`, `/organization/*`, `/customer/*`,
+`/budget/*`, `/audit/*`, `/cache/*`, `/config/*`, `/spend/*` and
+`/health/readiness`. They are not rate-limited as model calls, and the
+caller's credentials pass through untouched — the Admin UI sends the master
+key from the browser, and `/metrics` is scraped with the same key (it answers
+`401` without one).
 
 `/health` is a Caddy liveness response and does not require a gateway key. It is
 still subject to the per-IP guard and has a 1 KB request-body cap. At the public

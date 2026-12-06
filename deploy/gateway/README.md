@@ -19,7 +19,10 @@ Caddy gateway (127.0.0.1:18080; per-client Basic keys + limits)
   |-- /v1/audio/transcriptions -> whisper.cpp 127.0.0.1:8082/inference
   |-- /v1/audio/speech         -> LiteLLM 127.0.0.1:4000/v1/audio/speech
   |-- /v1/chat/completions     -> LiteLLM 127.0.0.1:4000/v1/chat/completions
-  `-- /v1/models               -> LiteLLM 127.0.0.1:4000/v1/models
+  |-- /v1/embeddings           -> LiteLLM 127.0.0.1:4000/v1/embeddings
+  |-- /v1/models               -> LiteLLM 127.0.0.1:4000/v1/models
+  |-- /api/v0/models           -> LM Studio 127.0.0.1:1234/api/v0/models
+  `-- /ui, /key/*, /metrics    -> LiteLLM's own UI and management API
 
 comfy.example.com -> Caddy ComfyUI listener (127.0.0.1:18081; runs as comfyui)
   |  Basic auth "comfyui"
@@ -47,8 +50,11 @@ allowlist.
 | `caddy/build.sh` | Builds a pinned custom Caddy binary containing the `rate_limit` plugin |
 | `caddy/README.md` | Custom build, rate limits, key generation/rotation, TLS assumptions, health checks, and validation |
 | `caddy/client-key.sh` | Generates or rotates a gateway client key and its bcrypt hash |
+| `caddy/install-macos.sh` | Installs the gateway as a per-user LaunchAgent: origin tree, rendered plist, validation, start and reload, uninstall |
+| `caddy/run-caddy.sh` | launchd entry point: loads `gateway.env`, requires the `rate_limit` module, execs the installed binary |
+| `caddy/launchd/com.nulaunchpad.llm-caddy.plist` | LaunchAgent template rendered by `install-macos.sh` |
 | `litellm/config.yaml` | Loopback LiteLLM models for llama.cpp chat and the TTS server |
-| `cloudflared/config.yml` | Tunnel ingress from both public hostnames to the two Caddy listeners |
+| `cloudflared/config.yml` | Tunnel ingress from both public hostnames to the two Caddy listeners; install it as `~/.cloudflared/config.yml` (or `/etc/cloudflared/config.yml`) and restart cloudflared |
 | `cloudflare/access-application.json` | Gateway Access application plus human and per-client service-token policies |
 | `cloudflare/access-comfyui-application.json` | Dedicated ComfyUI Access application for humans and the `comfyui` service token |
 | `comfyui/` | Dedicated macOS user, Unix-socket ComfyUI, Caddy listener, launchd jobs, queue guard, retention pruner, and provisioning script |

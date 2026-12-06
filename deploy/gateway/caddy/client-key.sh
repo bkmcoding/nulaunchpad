@@ -36,7 +36,7 @@ esac
 case "$client" in
 	client-a)
 		env_name=CLIENT_A_BCRYPT_HASH
-		permissions='transcription, speech, chat, and model discovery'
+		permissions='transcription and speech; chat/models use a LiteLLM key'
 		;;
 	client-b)
 		env_name=CLIENT_B_BCRYPT_HASH

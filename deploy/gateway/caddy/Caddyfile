@@ -4,8 +4,9 @@
 
 	# rate_limit is supplied by github.com/mholt/caddy-ratelimit. The standard
 	# Caddy binary does not include it; build with deploy/gateway/caddy/build.sh.
-	# The top-level IP zone runs before authentication. Zones inside each route
-	# run after basic_auth, so {http.auth.user.id} is populated.
+	# The top-level IP zone runs before authentication. The audio routes key
+	# their zones on {http.auth.user.id} from basic_auth; the chat, embeddings and
+	# model routes run unauthenticated and key on CF-Connecting-IP instead.
 	order rate_limit before basic_auth
 
 	# TLS terminates at Cloudflare. cloudflared connects to this listener over
@@ -69,9 +70,13 @@
 		}
 	}
 
-	# Per-client authorization and quotas:
-	#   client-a -> transcription, speech, chat, and model discovery
-	#   client-b -> speech only
+	# Two credential kinds on this listener:
+	#   /v1/chat/completions, /v1/models, /v1/embeddings -> the caller's own
+	#     LiteLLM key, forwarded unchanged so LiteLLM validates it. No basic_auth,
+	#     and never the master key: overwriting that header would make every Bearer
+	#     string pass, and the edge's key check would prove nothing.
+	#   /v1/audio/* -> panel-side Basic clients (client-a, client-b); whisper.cpp
+	#     has no key of its own and the TTS route is injected with the master key.
 	# Hashes are supplied from the private gateway.env; no plaintext key belongs
 	# in this file.
 	#
@@ -177,34 +182,38 @@
 		}
 	}
 
-	# Chat and model discovery. Streaming is passed through immediately.
-	@llm path /v1/chat/completions /v1/models
+	# Chat, embeddings and model discovery. Streaming is passed through
+	# immediately. There is no basic_auth here: the caller's own LiteLLM key is the
+	# credential, and it is forwarded unchanged so LiteLLM can validate it.
+	@llm path /v1/chat/completions /v1/models /v1/embeddings
 	handle @llm {
 		route {
 			request_body {
 				max_size 4MB
 			}
 
-			basic_auth {
-				client-a {env.CLIENT_A_BCRYPT_HASH}
-			}
-
+			# Unauthenticated until LiteLLM answers, so these zones key on the
+			# tunnel's client address rather than {http.auth.user.id}; IPv6 is
+			# grouped by /64 so cycling addresses does not create fresh buckets.
 			rate_limit {
-				zone llm_client {
-					key {http.auth.user.id}
+				zone llm_ip {
+					key {http.request.header.CF-Connecting-IP}
 					events 60
 					window 1m
+					ipv6_prefix 64
 				}
-				zone llm_daily {
-					key {http.auth.user.id}
+				zone llm_daily_ip {
+					key {http.request.header.CF-Connecting-IP}
 					events 2000
 					window 24h
+					ipv6_prefix 64
 				}
 			}
 
 			reverse_proxy 127.0.0.1:4000 {
-				# Overwrite the client's Basic header with the upstream master key.
-				header_up Authorization "Bearer {env.LITELLM_MASTER_KEY}"
+				# Never overwrite Authorization here. Injecting the master key
+				# would let any Bearer string through, and the edge's key check,
+				# which asks LiteLLM about this very header, would prove nothing.
 				header_up -Cookie
 				header_up -CF-Access-Client-Id
 				header_up -CF-Access-Client-Secret
@@ -217,6 +226,29 @@
 				transport http {
 					response_header_timeout 600s
 				}
+			}
+		}
+	}
+
+	# LM Studio's native inventory, which LiteLLM does not serve. The edge calls
+	# it only after checking the caller's key against LiteLLM; LM Studio takes no
+	# credential at all, so there is no basic_auth here and every credential
+	# header is stripped instead of forwarded. The pre-auth IP guard is the only
+	# limiter: this is a cheap list from a single local upstream.
+	@lmstudio path /api/v0/models
+	handle @lmstudio {
+		route {
+			request_body {
+				max_size 1KB
+			}
+
+			reverse_proxy 127.0.0.1:1234 {
+				header_up -Authorization
+				header_up -Cookie
+				header_up -CF-Access-Client-Id
+				header_up -CF-Access-Client-Secret
+				header_up -Cf-Access-Jwt-Assertion
+				header_up -CF-Connecting-IP
 			}
 		}
 	}

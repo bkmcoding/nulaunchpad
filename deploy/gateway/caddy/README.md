@@ -1,10 +1,11 @@
 # Gateway Caddy
 
 `Caddyfile` is the production gateway origin configuration. It listens only on
-loopback, enforces per-client Basic authentication, applies per-IP and
-per-client rate/quota limits, and forwards to the local LiteLLM and whisper.cpp
-services. It is a template for installation outside the repository; do not put
-real hashes or keys in it.
+loopback, authenticates the audio routes with per-client Basic keys, passes the
+caller's own LiteLLM key through on the chat, embeddings and model routes,
+applies per-IP and per-client rate/quota limits, and forwards to the local
+LiteLLM, LM Studio and whisper.cpp services. It is a template for installation
+outside the repository; do not put real hashes or keys in it.
 
 ## Per-client access and limits
 
@@ -12,8 +13,9 @@ real hashes or keys in it.
 | --- | --- | --- | --- |
 | `client-a` | `/v1/audio/transcriptions` | 10 | 300 |
 | `client-a` | `/v1/audio/speech` | 30 | 1,000 |
-| `client-a` | `/v1/chat/completions`, `/v1/models` | 60 | 2,000 |
 | `client-b` | `/v1/audio/speech` | 30 | 1,000 |
+| — (caller's LiteLLM key) | `/v1/chat/completions`, `/v1/models`, `/v1/embeddings` | 60 per IP | 2,000 per IP |
+| — (edge-checked key) | `/api/v0/models` | top-level IP guard | — |
 | `comfyui` | Not on this listener | Separate listener | Separate listener |
 
 The top-level IP guard allows **120 requests per minute per client IP** before
@@ -29,19 +31,24 @@ The limits are enforced by the
 request gets `429 Too Many Requests` with Caddy's `Retry-After` header. The
 plugin does not add `X-RateLimit-*` headers.
 
-The route zones use `{http.auth.user.id}`, which is populated by Caddy's
-`basic_auth`. If you later adopt the Bearer/forward-auth hybrid, have the auth
-layer expose a trusted client identity and key the zones on that identity; do
-not key on the raw `Authorization` header. An empty identity would put every
-request in one shared bucket, while arbitrary headers would create unbounded
-buckets and may expose credentials in diagnostic output. Keep the pre-auth
-`CF-Connecting-IP` guard regardless of the credential type.
+The audio route zones use `{http.auth.user.id}`, which is populated by Caddy's
+`basic_auth`. The chat, embeddings and model routes have no Basic auth, so their
+zones key on the tunnel's `CF-Connecting-IP` instead — never on the raw
+`Authorization` header, whose values would create unbounded buckets and may
+expose credentials in diagnostic output. An empty identity would put every
+request in one shared bucket, which is why the LLM zones do not use one. Keep
+the pre-auth `CF-Connecting-IP` guard regardless of the credential type.
 
 **This is abuse protection, not a billing ledger.** Rate-limit state is kept in
 Caddy process memory, is preserved across a config reload, and resets on a Caddy
 restart. A rolling 24-hour window is not a calendar-day budget. Use a
 database-backed LiteLLM virtual-key budget or a Cloudflare edge rule if you need
 durable spend/quota accounting.
+
+`/api/v0/models` is LM Studio's own inventory, forwarded to `127.0.0.1:1234`
+with the credential headers stripped and no Basic auth: LM Studio takes no key,
+and the Cloudflare edge checks the caller's key against LiteLLM before it calls
+this path. It relies on the pre-auth IP guard instead of its own quota.
 
 `/health` is a Caddy liveness response and does not require a gateway key. It is
 still subject to the per-IP guard and has a 1 KB request-body cap. At the public

@@ -606,8 +606,8 @@ clients cannot refresh immediately.
 
 1. Replace `LITELLM_MASTER_KEY` in `gateway.env`.
 2. Restart LiteLLM.
-3. Restart Caddy so its injected upstream header uses the new value.
-4. Test `/v1/models` and `/v1/audio/speech` through Caddy.
+3. Restart Caddy so the speech route's injected header uses the new value.
+4. Test `/v1/audio/speech` through Caddy, and `/v1/models` with a caller key.
 
 ### Tunnel or Access outage
 
@@ -623,10 +623,14 @@ clients cannot refresh immediately.
 
 ## 11. Known limitations
 
-- **Basic, not Bearer.** The stock OpenAI SDK sends `Authorization: Bearer` from
-  `api_key`. These clients need a custom Basic header, or a `forward_auth`
-  service/plugin that validates Bearer keys. Caddy's built-in `basic_auth` is the
-  tested path.
+- **Bearer on the LLM routes, Basic on audio.** `/v1/chat/completions`,
+  `/v1/models` and `/v1/embeddings` forward the caller's `Authorization` to
+  LiteLLM unchanged, so a stock OpenAI SDK works and LiteLLM decides whether the
+  key is valid. The audio routes still use Caddy's `basic_auth`: whisper.cpp has
+  no key of its own and TTS is injected with the master key. Converting audio
+  needs a `forward_auth` service/plugin that validates Bearer keys. The checked-in
+  LiteLLM config has no database, so the only key it accepts today is the master
+  key — add virtual keys before handing clients keys of their own.
 - **No origin JWT validation.** Caddy does not verify `Cf-Access-Jwt-Assertion`.
   It relies on the loopback bind, the Tunnel, Access, and the Caddy key. Add
   origin JWT verification before allowing any other path to Caddy.

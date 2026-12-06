@@ -88,6 +88,52 @@ duration of the run. The harness patches two Node-only gaps — Node's `fetch` r
 the fetch API — so a pass here is a logic check, not a workerd compatibility test.
 Deploy-time behaviour is still verified by `deploy.sh` against the live edge.
 
+## Which account owns the route
+
+The Worker and its `llm-api.bkmcoding.com/*` route live in the Cloudflare account
+that owns the `bkmcoding.com` zone:
+
+| | |
+| --- | --- |
+| Account | `ae27c0d0074ef5a23af68a7a48f999e0` |
+| Zone | `bkmcoding.com` |
+| Worker | `nulaunchpad-openai-edge`, route `llm-api.bkmcoding.com/*` |
+
+**This machine's `wrangler` login is a different account.** It is logged in to
+`wab` (`d15b0ba40c224e8a9ed5fc4b81ffcac8`), which cannot see that zone: an
+`Authorization: Bearer <that token>` request to
+`GET /client/v4/zones?name=bkmcoding.com` returns an empty list, `wrangler whoami`
+lists only `wab`, and `wrangler secret list --name nulaunchpad-openai-edge` fails
+with `Authentication error [code: 10000]` because wrangler resolves the existing
+Worker to `ae27…` and the token has no access to it.
+
+Do not paper over that with `account_id = "d15b…"` in `wrangler.toml` or by
+exporting `CLOUDFLARE_ACCOUNT_ID`. That publishes a second Worker into an account
+with no zone to route it: the edge keeps serving the old script, the new one is
+unreachable, and the deploy reports success while changing nothing.
+
+Deploying from here needs credentials for `ae27c0d0074ef5a23af68a7a48f999e0`,
+one of:
+
+- `npx wrangler login` as a user with access to that account, then
+  `npx wrangler@4.171.0 deploy` in this directory (the existing secrets persist;
+  `deploy.sh` additionally wants the Access token in `EDGE_ENV_FILE`);
+- a `CF_API_TOKEN` minted in it — Workers Scripts:Edit and Workers Routes:Edit,
+  plus Zone:Read on `bkmcoding.com` — exported for `./deploy.sh`, which passes it
+  to wrangler as `CLOUDFLARE_API_TOKEN`.
+
+Confirm both before uploading anything:
+
+```bash
+npx wrangler@4.171.0 whoami                             # must name ae27…
+npx wrangler@4.171.0 secret list --name nulaunchpad-openai-edge
+```
+
+The script deployed there today already serves `GET /api/v0/models` (it answers
+with `{ id, type, state }` while the Access-protected origin returns `403`), so a
+deploy from a checkout older than that route would remove the loaded-model
+inventory and drop clients back to the first id `/v1/models` lists.
+
 ## Provision
 
 `deploy.sh` is the only entry point and is safe to re-run:

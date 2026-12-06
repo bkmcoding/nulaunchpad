@@ -11,6 +11,10 @@ compatibility_date = "2026-12-01"
 # No workers.dev entrypoint: the routed hostname below is the only way in.
 workers_dev = false
 
+# The zone and this Worker belong to Cloudflare account
+# ae27c0d0074ef5a23af68a7a48f999e0. This machine's wrangler login is a different
+# account that cannot see the zone, so deploying here fails on auth — see
+# "Which account owns the route" in README.md before overriding the account.
 [[routes]]
 pattern = "llm-api.bkmcoding.com/*"
 zone_name = "bkmcoding.com"

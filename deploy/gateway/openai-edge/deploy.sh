@@ -19,9 +19,6 @@
 #   LITELLM_KEY       optional sk-... key used for the smoke test
 #   WRANGLER          default "npx --yes wrangler@4.171.0" (pinned: this runs
 #                     with CLOUDFLARE_API_TOKEN in the environment)
-#   EDGE_ACCOUNT_ID   the account that owns the zone and this Worker, default
-#                     ae27c0d0074ef5a23af68a7a48f999e0; override only when the
-#                     zone moves to another account with it
 #   GATEWAY_SKIP_PROVISION=1   deploy only, even with CF_API_TOKEN set
 
 set -euo pipefail
@@ -41,46 +38,52 @@ ENV_FILE=${EDGE_ENV_FILE:-$ROOT/.local/openai-edge.env}
 # Pinned, not @4: a floating major resolves at deploy time and would execute an
 # unreviewed release with the account token from CF_API_TOKEN.
 WRANGLER=${WRANGLER:-npx --yes wrangler@4.171.0}
-# The zone, this Worker and its route live in one account. Any other account has
-# no zone to route the hostname, so a deploy there publishes a second Worker that
-# never sees traffic and still reports success - see README.md, "Which account
-# owns the route".
-ACCOUNT=${EDGE_ACCOUNT_ID:-ae27c0d0074ef5a23af68a7a48f999e0}
+# The zone, this Worker and its route live in this account. Any other account
+# has no zone to route the hostname, so a deploy there publishes a second Worker
+# that never sees traffic and still reports success - see README.md, "Which
+# account owns the route". Change this line only if the zone itself moves.
+ACCOUNT=ae27c0d0074ef5a23af68a7a48f999e0
 MODE=${1:-deploy}
 
 fail() { printf 'deploy: %s\n' "$1" >&2; exit 1; }
 step() { printf '\n== %s\n' "$1"; }
 
-# Wrangler deploys into whatever account the credential defaults to. Pin the one
-# that owns the zone, and stop rather than publish a Worker with no route to
+# Wrangler deploys into whichever account the credential resolves to. Pin the
+# one that owns the zone, and stop rather than publish a Worker with no route to
 # serve it.
 require_account() {
     if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$ACCOUNT" ]; then
         fail "CLOUDFLARE_ACCOUNT_ID ends ${CLOUDFLARE_ACCOUNT_ID: -8}; the zone and this Worker live in account $ACCOUNT"
     fi
+    # wrangler's own account_id outranks CLOUDFLARE_ACCOUNT_ID, so the export
+    # below cannot correct a pin in this file.
     pinned=$(sed -n 's/^[[:space:]]*account_id[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' wrangler.toml | head -1)
     if [ -n "$pinned" ] && [ "$pinned" != "$ACCOUNT" ]; then
         fail "wrangler.toml pins account_id ${pinned:0:8}...; the zone and this Worker live in $ACCOUNT"
     fi
 
-    # The accounts the credential in play can reach: the API token's own list,
-    # or the accounts an OAuth login belongs to, as wrangler reports them.
+    # Every account this credential can reach: the token's own list, or the
+    # login's memberships as wrangler prints them. One test on that text is
+    # enough - the id either appears or it does not.
     if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
-        body=$(curl -sS --max-time 20 'https://api.cloudflare.com/client/v4/accounts?per_page=50' \
+        reachable=$(curl -sS --max-time 20 'https://api.cloudflare.com/client/v4/accounts?per_page=50' \
             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" 2>/dev/null || true)
-        case "$body" in
+        case "$reachable" in
             '' | *'"success":false'*)
                 fail 'Cloudflare rejected CLOUDFLARE_API_TOKEN; check the token before deploying'
                 ;;
         esac
-        reachable=$(printf '%s\n' "$body" | grep -oE '[0-9a-f]{32}' | sort -u)
     else
-        reachable=$($WRANGLER whoami 2>/dev/null | grep -oE '[0-9a-f]{32}' | sort -u || true)
+        reachable=$($WRANGLER whoami 2>/dev/null || true)
+        [ -n "$reachable" ] \
+            || fail 'no Cloudflare account for this credential: run "wrangler login", or set CF_API_TOKEN'
     fi
 
-    if ! printf '%s\n' "$reachable" | grep -qx "$ACCOUNT"; then
-        fail "this credential cannot reach account $ACCOUNT, so wrangler would deploy into another one with no zone to route $HOST (see 'Which account owns the route' in README.md)"
-    fi
+    case "$reachable" in
+        *"$ACCOUNT"*) ;;
+        *) fail "this credential cannot reach account $ACCOUNT, so wrangler would deploy into another one with no zone to route $HOST (see 'Which account owns the route' in README.md)" ;;
+    esac
+
     export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT
     printf 'account : %s\n' "$ACCOUNT"
 }

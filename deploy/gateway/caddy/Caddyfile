@@ -24,7 +24,7 @@
 			read_body 10m
 			read_body_idle 30s
 			read_header 10s
-			write_idle 2m
+			write_idle 10m
 			idle 2m
 		}
 	}

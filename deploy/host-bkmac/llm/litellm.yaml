@@ -96,6 +96,31 @@ model_list:
     model_info:
       mode: embedding
 
+  # --- Cloud routes (isolated from tibblesbotbig-* and local-* allowlists) ---
+  # Uncomment once GEMINI_API_KEY and/or NVIDIA_API_KEY are set in litellm.env.
+  #
+  # - model_name: cloud-sota
+  #   litellm_params:
+  #     model: gemini/gemini-2.5-pro
+  #     api_key: os.environ/GEMINI_API_KEY
+  #   model_info:
+  #     tier: cloud
+  #
+  # - model_name: cloud-fast
+  #   litellm_params:
+  #     model: gemini/gemini-2.5-flash
+  #     api_key: os.environ/GEMINI_API_KEY
+  #   model_info:
+  #     tier: cloud
+  #
+  # - model_name: cloud-nvidia
+  #   litellm_params:
+  #     model: openai/<nvidia-model-id>
+  #     api_base: https://integrate.api.nvidia.com/v1
+  #     api_key: os.environ/NVIDIA_API_KEY
+  #   model_info:
+  #     tier: cloud
+
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
   database_url: os.environ/DATABASE_URL
@@ -104,3 +129,14 @@ litellm_settings:
   drop_params: true
   request_timeout: 600
   check_provider_endpoint: true
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 2
+  retry_after: 2
+  timeout: 120
+  # Explicit allowlist isolation: NEVER mix local-* and cloud-* in fallback chains.
+  # When cloud-sota, cloud-fast, and/or cloud-nvidia are enabled, uncomment:
+  # fallbacks:
+  #   - {"cloud-sota": ["cloud-fast"]}
+  #   - {"cloud-nvidia": ["cloud-fast"]}

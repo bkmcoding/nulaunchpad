@@ -99,25 +99,29 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X GET -H "Host: comfy-bot-key.bkm
 [ "$code" = "413" ] || fail "oversized GET /queue (>4KB) expected 413, got $code"
 pass "Caddy :18082 enforces 4KB body cap on GET /queue (413)"
 
-# 4. Run nulaunchpad edge-preflight.sh
+# 4. Run nulaunchpad llm-check.sh (--local --no-chat) and verify public edge /models
+NULAUNCHPAD_REPO="${NULAUNCHPAD_REPO:-$HOME/documents/github/nulaunchpad}"
+bash "$NULAUNCHPAD_REPO/scripts/llm-check.sh" --local --no-chat
 python3 - <<'PY'
-import os, pathlib, subprocess
+import json, pathlib, urllib.request
 env = {}
-for line in pathlib.Path("/Users/bkmac/documents/github/tibblesbotbig/.env").read_text().splitlines():
+for line in (pathlib.Path.home() / "documents/github/tibblesbotbig/.env").read_text().splitlines():
     if "=" in line and not line.lstrip().startswith("#"):
         k, v = line.split("=", 1)
         env[k.strip()] = v.strip().strip("'\"")
 key = env.get("LMSTUDIO_API_KEY") or env.get("BLLM_API_KEY")
 if not key:
     raise SystemExit("FAIL: LMSTUDIO_API_KEY/BLLM_API_KEY missing in tibblesbotbig/.env")
-res = subprocess.run(
-    ["bash", "/Users/bkmac/documents/github/nulaunchpad/scripts/edge-preflight.sh"],
-    env={**os.environ, "LITELLM_KEY": key},
-    capture_output=True, text=True,
-)
-print(res.stdout.rstrip())
-if res.returncode != 0:
-    print(res.stderr.rstrip())
-    raise SystemExit(res.returncode)
+headers = {"Authorization": f"Bearer {key}", "User-Agent": "curl/8.7.1"}
+for path in ("/v1/models", "/api/v0/models"):
+    req = urllib.request.Request(f"https://llm-api.bkmcoding.com{path}", headers=headers)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert r.status == 200, f"{path} returned {r.status}"
+        body = json.loads(r.read())
+        if path == "/api/v0/models":
+            loaded = [m["id"] for m in body.get("data", []) if m.get("state") == "loaded"]
+            print(f"PASS  edge {path} — HTTP 200, loaded: {', '.join(loaded) or 'none'}")
+        else:
+            print(f"PASS  edge {path} — HTTP 200")
 PY
 pass "all Phase 1 smoke checks passed"

@@ -1,0 +1,106 @@
+model_list:
+  - model_name: local-llm
+    litellm_params:
+      model: openai/qwen4-35b-a3b-heretic-smx4_l
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: local-qwen36-35b
+    litellm_params:
+      model: openai/qwen3.6-35b-a3b-abliterated-v4
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: qwen3.6-35b-a3b-abliterated-v4
+    litellm_params:
+      model: openai/qwen3.6-35b-a3b-abliterated-v4
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: qwen3.8-27b
+    litellm_params:
+      model: openai/qwen/qwen3.8-27b
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: local-gemma-4b
+    litellm_params:
+      model: openai/google/gemma-4-e4b
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: local-qwen35-9b
+    litellm_params:
+      model: openai/qwen3.5-9b
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: qwen3.5-9b
+    litellm_params:
+      model: openai/qwen3.5-9b
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: local-embed-nomic
+    litellm_params:
+      model: openai/text-embedding-nomic-embed-text-v1.5
+      api_base: http://127.0.0.1:1234/v1
+      api_key: os.environ/LLM_API_KEY
+    model_info:
+      mode: embedding
+
+  - model_name: local-qwen4-35b
+    litellm_params:
+      model: openai/qwen4-35b-a3b-heretic-smx4_l
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  # The models that answer, by their own LM Studio ids as well: a client that
+  # names one (the bot reads Studio's loaded id from /api/v0/models) still
+  # resolves. The "*" route this replaces also advertised Studio's MLX models
+  # that cannot load on this machine, so each working one is listed instead.
+  - model_name: qwen4-35b-a3b-heretic-smx4_l
+    litellm_params:
+      model: openai/qwen4-35b-a3b-heretic-smx4_l
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: google/gemma-4-e4b
+    litellm_params:
+      model: openai/google/gemma-4-e4b
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: qwen/qwen3.8-27b
+    litellm_params:
+      model: openai/qwen/qwen3.8-27b
+      api_base: http://127.0.0.1:1234/v1
+      reasoning_effort: none
+      api_key: os.environ/LLM_API_KEY
+
+  - model_name: text-embedding-nomic-embed-text-v1.5
+    litellm_params:
+      model: openai/text-embedding-nomic-embed-text-v1.5
+      api_base: http://127.0.0.1:1234/v1
+      api_key: os.environ/LLM_API_KEY
+    model_info:
+      mode: embedding
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 600
+  check_provider_endpoint: true

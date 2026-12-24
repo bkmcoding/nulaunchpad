@@ -1,7 +1,7 @@
 model_list:
   - model_name: local-llm
     litellm_params:
-      model: openai/qwen4-35b-a3b-heretic-smx4_l
+      model: openai/qwen4-35b-a3b-obliterated-i1
       api_base: http://127.0.0.1:1234/v1
       reasoning_effort: none
       api_key: os.environ/LLM_API_KEY
@@ -58,7 +58,7 @@ model_list:
 
   - model_name: local-qwen4-35b
     litellm_params:
-      model: openai/qwen4-35b-a3b-heretic-smx4_l
+      model: openai/qwen4-35b-a3b-obliterated-i1
       api_base: http://127.0.0.1:1234/v1
       reasoning_effort: none
       api_key: os.environ/LLM_API_KEY
@@ -67,9 +67,9 @@ model_list:
   # names one (the bot reads Studio's loaded id from /api/v0/models) still
   # resolves. The "*" route this replaces also advertised Studio's MLX models
   # that cannot load on this machine, so each working one is listed instead.
-  - model_name: qwen4-35b-a3b-heretic-smx4_l
+  - model_name: qwen4-35b-a3b-obliterated-i1
     litellm_params:
-      model: openai/qwen4-35b-a3b-heretic-smx4_l
+      model: openai/qwen4-35b-a3b-obliterated-i1
       api_base: http://127.0.0.1:1234/v1
       reasoning_effort: none
       api_key: os.environ/LLM_API_KEY

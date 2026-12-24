@@ -4,6 +4,9 @@ model_list:
       model: openai/qwen4-35b-a3b-obliterated-i1
       api_base: http://127.0.0.1:1234/v1
       reasoning_effort: none
+      top_p: 0.95
+      min_p: 0.08
+      top_k: 0
       api_key: os.environ/LLM_API_KEY
 
   - model_name: local-qwen36-35b
@@ -61,6 +64,9 @@ model_list:
       model: openai/qwen4-35b-a3b-obliterated-i1
       api_base: http://127.0.0.1:1234/v1
       reasoning_effort: none
+      top_p: 0.95
+      min_p: 0.08
+      top_k: 0
       api_key: os.environ/LLM_API_KEY
 
   # The models that answer, by their own LM Studio ids as well: a client that
@@ -72,6 +78,9 @@ model_list:
       model: openai/qwen4-35b-a3b-obliterated-i1
       api_base: http://127.0.0.1:1234/v1
       reasoning_effort: none
+      top_p: 0.95
+      min_p: 0.08
+      top_k: 0
       api_key: os.environ/LLM_API_KEY
 
   - model_name: google/gemma-4-e4b

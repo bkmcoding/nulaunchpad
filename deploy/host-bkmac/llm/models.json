@@ -6,19 +6,20 @@
   ],
   "models": {
     "qwen4": {
-      "id": "qwen4-35b-a3b-heretic-smx4_l",
-      "name": "Qwen4 35B-A3B SMX4_L",
+      "id": "qwen4-35b-a3b-obliterated-i1",
+      "name": "Qwen4 35B-A3B Obliterated i1-Q4_K_M",
       "context": 65536,
       "parallel": 1,
       "gpu": "max",
-      "size_gb": 20.9,
+      "size_gb": 24.0,
       "route": "local-qwen4-35b",
       "aliases": [
         "qwen4",
         "qwen4-35b",
+        "qwen4-obliterated",
+        "qwen4-obliterated-i1",
+        "qwen4-35b-a3b-obliterated-i1",
         "local-qwen4-35b",
-        "qwen4-smx4_l",
-        "qwen4-35b-a3b-heretic-smx4_l",
         "local-llm"
       ]
     },

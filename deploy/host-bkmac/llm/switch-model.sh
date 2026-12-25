@@ -30,7 +30,7 @@ usage: switch-model.sh [status|qwen3.6|qwen4|27b|qwen3.5-9b|gemma4]
 
   status      list resident models with their context length and slot count
   qwen3.6     qwen3.6-35b-a3b-abliterated-v4 at 65536 tokens over 1 slot
-  qwen4       qwen4-35b-a3b-heretic-smx4_l   at 65536 tokens over 1 slot (--gpu max)
+  qwen4       qwen4-35b-a3b-obliterated-i1   at 65536 tokens over 1 slot (--gpu max)
   27b         qwen/qwen3.8-27b               at 32768 tokens over 1 slot
   qwen3.5-9b  qwen3.5-9b                     at 32768 tokens over 1 slot
   gemma4      google/gemma-4-e4b             at 32768 tokens over 1 slot

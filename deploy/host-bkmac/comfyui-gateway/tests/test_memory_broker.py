@@ -79,7 +79,7 @@ class BrokerUnitTests(unittest.TestCase):
         default_key, specs, threshold, _extra = self.mod.load_catalog(self.mod.MODELS_FILE)
         self.assertEqual(default_key, "qwen4")
         self.assertEqual(threshold, 8.0)
-        self.assertEqual(specs["qwen4"].id, "qwen4-35b-a3b-heretic-smx4_l")
+        self.assertEqual(specs["qwen4"].id, "qwen4-35b-a3b-obliterated-i1")
         self.assertEqual(specs["qwen4"].gpu, "max")
         self.assertEqual(specs["qwen3.5-9b"].id, "qwen3.5-9b")
         self.assertIsNone(specs["qwen3.6"].gpu)
@@ -236,9 +236,9 @@ class BrokerIntegrationTests(AioHTTPTestCase):
         state.comfy_warm = False
         state.displaced = True
         await self.mod.restore_preferred_llm(self.broker_app["session"], state)
-        self.assertEqual(self.mock_loaded, ["qwen4-35b-a3b-heretic-smx4_l"])
+        self.assertEqual(self.mock_loaded, ["qwen4-35b-a3b-obliterated-i1"])
         self.assertIn(
-            ("load", "qwen4-35b-a3b-heretic-smx4_l", "--context-length", "65536", "--parallel", "1", "--gpu", "max", "-y"),
+            ("load", "qwen4-35b-a3b-obliterated-i1", "--context-length", "65536", "--parallel", "1", "--gpu", "max", "-y"),
             self.lms_calls,
         )
         self.assertFalse(state.displaced)
